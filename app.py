@@ -5180,24 +5180,29 @@ def admin_update_subscription(user_id: int):
             else:
                 ed = sd + timedelta(days=30)
 
-        # Keep status and end_date logically connected instead of trusting
-        # two independent form fields to agree - this exact mismatch (status
+        # Keep status and end_date logically connected instead of trusting two
+        # independent form fields to agree - this exact mismatch (status
         # 'active' with a past end_date) is what caused the account #1 mess.
+        # Auto-derive rather than reject: the end_date you set is the thing
+        # with real-world meaning, so the status should follow it, not the
+        # other way around. We can't guess 'trial' vs 'active' vs
+        # 'grace_period' (that depends on context a date alone doesn't
+        # capture - trial grant, real payment, billing retry), so a status
+        # already in that "live" group is left as-is when the date is still
+        # in the future; only a mismatch gets corrected, always toward the
+        # more generic member of whichever side is actually correct
+        # ('active' for live, 'expired' for lapsed - never auto-picking
+        # 'refunded', since that specifically means money was returned).
         now = datetime.utcnow()
         live_statuses = ("trial", "active", "grace_period")
         lapsed_statuses = ("expired", "refunded")
+        adjustment_note = ""
         if status in live_statuses and ed <= now:
-            raise ValueError(
-                f"Status '{status}' means the user currently has access, but end date "
-                f"{ed.strftime('%Y-%m-%d')} has already passed. Either pick a future end "
-                f"date, or set status to 'expired'/'refunded' instead."
-            )
-        if status in lapsed_statuses and ed > now:
-            raise ValueError(
-                f"Status '{status}' means the user no longer has access, but end date "
-                f"{ed.strftime('%Y-%m-%d')} is in the future. Either pick a past/today end "
-                f"date, or set status to 'active'/'trial' instead."
-            )
+            adjustment_note = f" (status auto-changed from '{status}' to 'expired' to match the past end date)"
+            status = "expired"
+        elif status in lapsed_statuses and ed > now:
+            adjustment_note = f" (status auto-changed from '{status}' to 'active' to match the future end date)"
+            status = "active"
 
         if action == "update_latest":
             latest = (UserSubscription.query
@@ -5213,7 +5218,7 @@ def admin_update_subscription(user_id: int):
             latest.payment_provider = payment_provider
             latest.payment_method = payment_method
             db.session.commit()
-            return _admin_redirect(user_id, "Subscription updated")
+            return _admin_redirect(user_id, "Subscription updated" + adjustment_note)
         else:
             # Guard: "Create new" must never silently pile up a second
             # in-effect subscription alongside one that already exists — that's
@@ -5252,7 +5257,7 @@ def admin_update_subscription(user_id: int):
             )
             db.session.add(sub)
             db.session.commit()
-            return _admin_redirect(user_id, "Subscription created")
+            return _admin_redirect(user_id, "Subscription created" + adjustment_note)
     except ValueError as ve:
         db.session.rollback()
         return _admin_redirect(user_id, str(ve))
