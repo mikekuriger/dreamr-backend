@@ -4496,6 +4496,13 @@ ADMIN_SHELL = """<!doctype html><meta charset="utf-8">
   .pagination a{padding:6px 12px;background:#fff;border:1px solid #dee2e6;border-radius:4px}
   .pagination a:hover{background:#e9ecef;text-decoration:none}
   .pagination span{color:#6c757d}
+
+  .status-badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600;white-space:nowrap}
+  .status-trial{background:#cce5ff;color:#004085}
+  .status-active{background:#d4edda;color:#155724}
+  .status-grace_period{background:#fff3cd;color:#856404}
+  .status-expired{background:#e2e3e5;color:#41464b}
+  .status-refunded{background:#f8d7da;color:#721c24}
 </style>
 
 <body>
@@ -4855,7 +4862,7 @@ def admin_users_list():
           <td>{{ u.signup_date.strftime('%Y-%m-%d') if u.signup_date else '' }}</td>
           <td>{{ ld.strftime('%Y-%m-%d') if ld else '—' }}</td>
           <td>{{ s.plan_id if s else '' }}</td>
-          <td>{{ s.status if s else '' }}</td>
+          <td>{% if s %}<span class="status-badge status-{{ s.status }}">{{ s.status }}</span>{% endif %}</td>
           <td>{{ c.free_credits if c else 0 }}</td>
           <td>{{ c.purchased_credits if c else 0 }}</td>
         </tr>
@@ -4938,7 +4945,7 @@ def admin_user_detail(user_id: int):
       {% if current_sub %}
         <div class="msg" style="margin:12px 0">
           <strong>Current:</strong> {{ current_sub.plan_id }}
-          · status: {{ current_sub.status }}
+          · status: <span class="status-badge status-{{ current_sub.status }}">{{ current_sub.status }}</span>
           · start: {{ current_sub.start_date.strftime('%Y-%m-%d') if current_sub.start_date else '' }}
           · end: {{ current_sub.end_date.strftime('%Y-%m-%d') if current_sub.end_date else '—' }}
           · auto renew: {{ 'yes' if current_sub.auto_renew else 'no' }}
@@ -4965,7 +4972,7 @@ def admin_user_detail(user_id: int):
       
         <label>Status:</label>
         <select name="status">
-          {% for s in ['active','trial','canceled','expired'] %}
+          {% for s in ['trial','active','grace_period','expired','refunded'] %}
             <option value="{{ s }}" {% if current_sub and s == current_sub.status %}selected{% endif %}>{{ s }}</option>
           {% endfor %}
         </select>
@@ -5059,7 +5066,7 @@ def admin_user_detail(user_id: int):
           <tr>
             <td>{{ s.id }}</td>
             <td>{{ s.plan_id }}</td>
-            <td>{{ s.status }}</td>
+            <td><span class="status-badge status-{{ s.status }}">{{ s.status }}</span></td>
             <td>{{ s.start_date.strftime('%Y-%m-%d') if s.start_date else '' }}</td>
             <td>{{ s.end_date.strftime('%Y-%m-%d') if s.end_date else '' }}</td>
             <td>{{ 'yes' if s.auto_renew else 'no' }}</td>

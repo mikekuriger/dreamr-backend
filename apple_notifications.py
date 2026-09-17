@@ -163,16 +163,33 @@ def _ms_to_dt(ms: Optional[int]) -> Optional[datetime]:
     return datetime.utcfromtimestamp(int(ms) / 1000.0)
 
 
-def _map_transaction_to_status(tx) -> Tuple[str, Optional[datetime]]:
+def _map_transaction_to_status(tx, renewal=None) -> Tuple[str, Optional[datetime]]:
     """Mirror of reconcile_apple_subs.py's map_apple_to_local, applied to a
-    single already-verified transaction instead of a verifyReceipt blob."""
+    single already-verified transaction instead of a verifyReceipt blob.
+
+    renewal (JWSRenewalInfoDecodedPayload, optional) lets us distinguish a
+    true expiry from a billing-retry grace period: past the nominal
+    expiresDate, Apple may still be retrying a failed payment while keeping
+    the subscriber's access alive until gracePeriodExpiresDate. We return
+    that later date as end_date in that case, so the existing
+    end_date > now access check (get_user_subscription_status) keeps
+    working without needing to know about grace periods itself.
+    """
     if tx.revocationDate:
         return "refunded", _ms_to_dt(tx.revocationDate)
 
     end_date = _ms_to_dt(tx.expiresDate)
     now = datetime.utcnow()
-    status = "active" if end_date and now < end_date else "expired"
-    return status, end_date
+
+    if end_date and now < end_date:
+        return "active", end_date
+
+    if renewal and renewal.isInBillingRetryPeriod and renewal.gracePeriodExpiresDate:
+        grace_end = _ms_to_dt(renewal.gracePeriodExpiresDate)
+        if grace_end and now < grace_end:
+            return "grace_period", grace_end
+
+    return "expired", end_date
 
 
 def _extract_auto_renew(renewal) -> Optional[bool]:
@@ -243,7 +260,7 @@ def handle_notification(app, db, UserSubscription, AppleNotificationEvent, signe
             provider_subscription_id=original_transaction_id,
         ).first()
 
-        new_status, end_date = _map_transaction_to_status(tx)
+        new_status, end_date = _map_transaction_to_status(tx, renewal)
         auto_renew = _extract_auto_renew(renewal)
 
         if sub is not None:
