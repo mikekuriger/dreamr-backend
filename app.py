@@ -5180,6 +5180,25 @@ def admin_update_subscription(user_id: int):
             else:
                 ed = sd + timedelta(days=30)
 
+        # Keep status and end_date logically connected instead of trusting
+        # two independent form fields to agree - this exact mismatch (status
+        # 'active' with a past end_date) is what caused the account #1 mess.
+        now = datetime.utcnow()
+        live_statuses = ("trial", "active", "grace_period")
+        lapsed_statuses = ("expired", "refunded")
+        if status in live_statuses and ed <= now:
+            raise ValueError(
+                f"Status '{status}' means the user currently has access, but end date "
+                f"{ed.strftime('%Y-%m-%d')} has already passed. Either pick a future end "
+                f"date, or set status to 'expired'/'refunded' instead."
+            )
+        if status in lapsed_statuses and ed > now:
+            raise ValueError(
+                f"Status '{status}' means the user no longer has access, but end date "
+                f"{ed.strftime('%Y-%m-%d')} is in the future. Either pick a past/today end "
+                f"date, or set status to 'active'/'trial' instead."
+            )
+
         if action == "update_latest":
             latest = (UserSubscription.query
                       .filter_by(user_id=user_id)
