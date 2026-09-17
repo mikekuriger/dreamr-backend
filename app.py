@@ -4957,8 +4957,8 @@ def admin_user_detail(user_id: int):
       <form method="post" action="/admin/users/{{ u.id }}/subscription" class="grid">
         <label>Action:</label>
         <select name="action">
-          <option value="create">Create new</option>
-          <option value="update_latest">Update latest</option>
+          <option value="create" {% if not current_sub %}selected{% endif %}>Create new</option>
+          <option value="update_latest" {% if current_sub %}selected{% endif %}>Update latest</option>
         </select>
       
         <label>Plan:</label>
@@ -5196,6 +5196,31 @@ def admin_update_subscription(user_id: int):
             db.session.commit()
             return _admin_redirect(user_id, "Subscription updated")
         else:
+            # Guard: "Create new" must never silently pile up a second
+            # in-effect subscription alongside one that already exists — that's
+            # exactly how user_id=1 ended up with 13 rows (the Action dropdown
+            # used to default to "create" on every page load, so re-editing
+            # kept minting new rows instead of touching the existing one).
+            # The real purchase pipeline (SubscriptionService._create_subscription)
+            # already dedupes by provider_subscription_id; this is that same
+            # guarantee for the admin tool's manual path, which never went
+            # through there.
+            existing_live = (
+                UserSubscription.query
+                .filter(UserSubscription.user_id == user_id,
+                        UserSubscription.status.in_(["active", "trial", "grace_period"]))
+                .order_by(UserSubscription.end_date.is_(None), UserSubscription.end_date.desc())
+                .first()
+            )
+            if existing_live:
+                return _admin_redirect(
+                    user_id,
+                    f"User already has a {existing_live.status} subscription (id={existing_live.id}, "
+                    f"plan={existing_live.plan_id}, ends "
+                    f"{existing_live.end_date.strftime('%Y-%m-%d') if existing_live.end_date else 'never'}). "
+                    "Use 'Update latest' to modify it instead of creating a second one."
+                )
+
             sub = UserSubscription(
                 user_id=user_id,
                 plan_id=plan_id,
