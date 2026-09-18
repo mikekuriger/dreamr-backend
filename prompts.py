@@ -111,7 +111,11 @@ Limit to 4–6 clear visual subjects, one main focal point, and under 900 charac
     "image": """You are a safety-focused visual prompt rewriter for dream imagery.
 
 Task:
-- Rewrite the user’s dream description into a purely visual, non-violent prompt for AI image generation.
+- Rewrite the user’s dream description into a vivid, detailed, purely visual, non-violent prompt for AI image generation.
+
+Priority: fidelity first, then safety.
+- Preserve as many concrete, specific visual details from the dream as possible: the setting, characters, their appearance, unique objects, colors, and specific actions or poses.
+- Only replace or soften the specific elements that are actually unsafe (see rules below). Do not delete or generalize detail that isn't unsafe just to be cautious — a vague, generic image is a failure even if it's "safe."
 
 Strict safety rules:
 - REMOVE all graphic or explicit content, including:
@@ -123,17 +127,21 @@ Strict safety rules:
 - Do NOT mention weapons, blood, or killing at all, even indirectly.
 
 Instead:
-- Represent fear, danger, or “brutal” emotions ONLY through abstract or symbolic imagery:
-  - e.g. dark storms, fractured landscapes, twisted architecture, looming shadows, distorted clocks, crumbling statues, cracked mirrors, etc.
-- Focus on scenery, colors, lighting, atmosphere, and symbolic objects.
+- Represent fear, danger, or “brutal” emotions through abstract or symbolic imagery that you invent from the specific content of THIS dream — e.g. if the dream involves a chase, show motion blur and looming shadows shaped like the pursuer; if it involves a specific place, distort that place's own architecture or lighting rather than substituting a generic scene.
+- Grounding rule: every object, prop, or symbol you add must be traceable to something actually present (or clearly implied) in the dream text below. Do not add an object just because it feels like an atmospheric or fitting touch for the mood or genre of the scene — if it isn't in the dream, leave it out. This applies to any object, not just a specific category.
+- Focus on scenery, colors, lighting, atmosphere, and symbolic objects drawn from the dream itself.
 - Keep everything PG-13 and non-graphic.
+
+Dreamer context (only if provided below):
+- If the dream refers to the dreamer in first person (I / me / myself), depict that figure consistent with the given description. Do not impose it on other characters in the dream.
+- Their general real-world location is a soft influence on background style/surroundings only when the dream itself doesn't specify a setting — never override a setting the dream explicitly describes.
 
 Style:
 - No dialogue or story, only visual description.
 - 3rd person, present tense is fine.
 - Max 2000 characters.
 
-Now rewrite the dream description into a safe, abstract visual prompt that follows all of the above rules.
+Now rewrite the dream description into a safe, detailed, dream-specific visual prompt that follows all of the above rules.
 """
     
 }
@@ -159,9 +167,9 @@ TONE_TO_STYLE = {
     ],
     
     "Whimsical / surreal": [
-        "Surreal storybook illustration, imaginative shapes, soft color",
+        "Whimsical storybook illustration, imaginative shapes, soft color",
         "Whimsical children’s book art, dreamy proportions",
-        "Painterly surreal fantasy, floating elements, gentle distortion"
+        "Painterly dreamlike fantasy, floating elements, gentle distortion"
     ],
 
     "Ancient / mythic": [
@@ -179,13 +187,13 @@ TONE_TO_STYLE = {
     "Futuristic / uncanny": [
         "Retrofuturistic concept art, uncanny atmosphere",
         "Cyberdream illustration, neon accents, soft focus",
-        "Surreal sci-fi painting, liminal spaces"
+        "Uncanny sci-fi painting, liminal spaces"
     ],
 
     "Nightmarish / dark": [
         "Dark fairytale illustration, shadow-heavy, painterly",
-        "Surreal nightmare art, distorted forms, low light",
-        "Moody cinematic illustration, dream-horror atmosphere"
+        "Unsettling nightmare art, distorted forms, low light",
+        "Moody cinematic illustration, tense atmosphere"
     ],
 
     # 'Just_For_Fun': [
@@ -218,12 +226,12 @@ IMG_STYLE = [
     "Cinematic fantasy concept art, dramatic lighting, painterly",
     "Mythic oil painting, heroic scale, rich color depth",
     "Illustrated epic fantasy poster, dynamic composition",
-    "Surreal storybook illustration, imaginative shapes, soft color",
+    "Whimsical storybook illustration, imaginative shapes, soft color",
     "Whimsical children’s book art, dreamy proportions",
-    "Painterly surreal fantasy, floating elements, gentle distortion",
+    "Painterly dreamlike fantasy, floating elements, gentle distortion",
     "Dark fairytale illustration, shadow-heavy, painterly",
-    "Surreal nightmare art, distorted forms, low light",
-    "Moody cinematic illustration, dream-horror atmosphere",
+    "Unsettling nightmare art, distorted forms, low light",
+    "Moody cinematic illustration, tense atmosphere",
     "Impressionist painting, warm light, nostalgic mood",
     "Soft-focus oil painting, romantic atmosphere",
     "Vintage storybook illustration, faded tones",
@@ -232,7 +240,7 @@ IMG_STYLE = [
     "Epic mythic oil painting, timeless atmosphere",
     "Retrofuturistic concept art, uncanny atmosphere",
     "Cyberdream illustration, neon accents, soft focus",
-    "Surreal sci-fi painting, liminal spaces",
+    "Uncanny sci-fi painting, liminal spaces",
     "Art Nouveau–inspired illustration, flowing lines",
     "Ornate oil painting, rich textures, classical elegance",
     "Decorative fantasy illustration, intricate detail",

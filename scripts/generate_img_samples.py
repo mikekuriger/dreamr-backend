@@ -38,14 +38,14 @@ def generate_image_prompt(
     quality: str,
     model: str,
     retries: int = 3,
+    user_intro: str | None = None,
 ) -> str:
     base_prompt = CATEGORY_PROMPTS["image_free"] if quality == "low" else CATEGORY_PROMPTS["image"]
 
-    full_prompt = (
-        f"{base_prompt}\n\n"
-        f"Render the image in this style: {style}\n\n"
-        f"Dream:\n{dream}\n"
-    )
+    full_prompt = f"{base_prompt}\n\nRender the image in this style: {style}\n"
+    if user_intro:
+        full_prompt += f"\nDreamer: {user_intro}\n"
+    full_prompt += f"\nDream:\n{dream}\n"
 
     last_err = None
     for attempt in range(retries + 1):
@@ -104,6 +104,7 @@ def run_one_style(index: int, style: str, args) -> dict:
         style=style,
         quality=args.quality,
         model=args.prompt_model,
+        user_intro=args.user_intro,
     )
 
     print(f"[{index}] generating image...", flush=True)
@@ -145,15 +146,41 @@ def main() -> int:
     ap.add_argument("--size", default="1024x1024")
     ap.add_argument("--prompt-model", default="gpt-4o", help="Text model used to generate the image prompt.")
     ap.add_argument("--image-model", default="gpt-image-1.5", help="Image model.")
+    ap.add_argument("--user-intro", default=None, help='Optional dreamer context, e.g. "I\'m a 34-year-old woman, based in Los Angeles (America/Los_Angeles)."')
+    ap.add_argument("--style", default=None, help="Run only this one style instead of all styles in IMG_STYLE. Matches by exact text or by its slugified form (e.g. 'dark-fairytale').")
+    ap.add_argument("--list-styles", action="store_true", help="Print all available styles (with their slugs) and exit, without generating anything.")
     args = ap.parse_args()
 
-    outdir = Path(args.outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
-    
     styles = list(IMG_STYLE)
     if not isinstance(IMG_STYLE, list):
         styles = sorted(styles)
-    
+
+    if args.list_styles:
+        for s in styles:
+            print(f"{slugify(s)}\t{s}")
+        return 0
+
+    if args.style:
+        wanted = args.style.strip().lower()
+        wanted_slug = slugify(args.style)
+        # exact match first (by text or full slug)
+        matches = [s for s in styles if s.strip().lower() == wanted or slugify(s) == wanted_slug]
+        # fall back to substring match on the slug
+        if not matches:
+            matches = [s for s in styles if wanted_slug in slugify(s)]
+        if not matches:
+            print(f"No style matched {args.style!r}. Run with --list-styles to see options.", flush=True)
+            return 1
+        if len(matches) > 1:
+            print(f"'{args.style}' matched {len(matches)} styles, be more specific:", flush=True)
+            for s in matches:
+                print(f"  {slugify(s)}\t{s}", flush=True)
+            return 1
+        styles = matches
+
+    outdir = Path(args.outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+
     manifest = []
     failures = []
     

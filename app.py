@@ -2612,7 +2612,7 @@ def call_openai_with_retry(prompt, retries=3, delay=2):
                 raise
 
               
-def convert_dream_to_image_prompt(message, tone=None, quality="high", image_style_slug=None):
+def convert_dream_to_image_prompt(message, tone=None, quality="high", image_style_slug=None, user_intro=None):
     if quality == "low":
         base_prompt = CATEGORY_PROMPTS["image_free"]
     else:
@@ -2634,7 +2634,10 @@ def convert_dream_to_image_prompt(message, tone=None, quality="high", image_styl
         logger.debug(f"[convert_dream_to_image_prompt] Received tone: {repr(tone)}")
         logger.debug(f"[convert_dream_to_image_prompt] Available tones: {list(TONE_TO_STYLE.keys())}")
 
-    full_prompt = f"{base_prompt}\n\nRender the image in the style of \"{style}\".\n\nDream: {message}"
+    full_prompt = f"{base_prompt}\n\nRender the image in the style of \"{style}\"."
+    if user_intro:
+        full_prompt += f"\n\nDreamer: {user_intro}"
+    full_prompt += f"\n\nDream: {message}"
     response = client.chat.completions.create(
         model="gpt-4o",
         messages=[{"role": "user", "content": full_prompt}]
@@ -3597,11 +3600,13 @@ def generate_dream_image():
     message = dream.text
     tone = dream.tone
     image_style_slug = (data.get("image_style") or "").strip() or None
+    user_intro = intro_line_for_prompt(current_user, include_gender=True, include_timezone=True)
 
     try:
         logger.info(f"Converting dream to {q} quality image prompt...")
         logger.debug(f"Selected Style:  {image_style_slug}")
-        image_prompt = convert_dream_to_image_prompt(message, tone, q, image_style_slug=image_style_slug)
+        logger.debug(f"[generate_dream_image] User intro: {user_intro!r}")
+        image_prompt = convert_dream_to_image_prompt(message, tone, q, image_style_slug=image_style_slug, user_intro=user_intro)
         logger.debug(f"[image prompt]: {image_prompt}")
 
         # logger.info("Sending image generation request...")
@@ -3642,6 +3647,8 @@ def generate_dream_image():
             prompt=image_prompt,
             n=1,
             size="1024x1024",
+            quality="high" if q != "low" else "medium",
+            moderation="low",
         )
         b64 = image_response.data[0].b64_json
         img_bytes = base64.b64decode(b64)
