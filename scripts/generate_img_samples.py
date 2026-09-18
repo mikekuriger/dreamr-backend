@@ -3,12 +3,20 @@ import argparse
 import base64
 import json
 import re
+import sys
 import time
 import logging
 import os
 
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+# Make the script work regardless of CWD, without relying on a symlink
+# back to the repo root (this used to live at repo root; moved into
+# scripts/ for cleanup — see generate_weekly_insights.py for the same pattern).
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 from openai import OpenAI
 from prompts import IMG_STYLE, CATEGORY_PROMPTS
