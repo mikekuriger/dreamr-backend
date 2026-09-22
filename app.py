@@ -4842,6 +4842,7 @@ def admin_interpreters_stats():
     for interp_id, cnt in counts.items():
         interp = interpreters.get(interp_id)
         rows.append({
+            "id": interp_id,
             "label": interp.name if interp else f"Unknown (id {interp_id})",
             "category": interp.category if interp else "—",
             "access_tier": interp.access_tier if interp else "—",
@@ -4852,10 +4853,11 @@ def admin_interpreters_stats():
 
     labels = [r["label"] for r in rows]
     data_counts = [r["count"] for r in rows]
+    ids = [r["id"] for r in rows]
 
     BODY = """
     <h2>Interpreter Usage</h2>
-    <p style="color:#6c757d">Counts every dream ever analyzed (including hidden dreams). Dreams from before the interpreter feature existed have no interpreter_id and are folded into "Dreamr", the current default.</p>
+    <p style="color:#6c757d">Counts every dream ever analyzed (including hidden dreams). Dreams from before the interpreter feature existed have no interpreter_id and are folded into "Dreamr", the current default. Click a slice or a row to see those dreams.</p>
 
     {% if rows %}
     <div class="section" style="max-width:520px">
@@ -4866,7 +4868,7 @@ def admin_interpreters_stats():
       <tr><th>Interpreter</th><th style="width:120px">Category</th><th style="width:100px">Tier</th><th style="width:100px">Dreams</th><th style="width:100px">Share</th></tr>
       {% for row in rows %}
       <tr>
-        <td>{{ row.label }}</td>
+        <td><a href="{{ url_for('admin_interpreter_dreams', interp_id=row.id) }}">{{ row.label }}</a></td>
         <td>{{ row.category }}</td>
         <td>{{ row.access_tier }}</td>
         <td>{{ row.count }}</td>
@@ -4878,6 +4880,7 @@ def admin_interpreters_stats():
 
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
     <script>
+      const interpreterChartIds = {{ ids|tojson }};
       new Chart(document.getElementById('interpreterChart'), {
         type: 'pie',
         data: {
@@ -4890,7 +4893,18 @@ def admin_interpreters_stats():
             ]
           }]
         },
-        options: { plugins: { legend: { position: 'right' } } }
+        options: {
+          plugins: { legend: { position: 'right' } },
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const id = interpreterChartIds[elements[0].index];
+              window.location = '/admin/interpreters/' + id + '/dreams';
+            }
+          },
+          onHover: (evt, elements) => {
+            evt.native.target.style.cursor = elements.length > 0 ? 'pointer' : 'default';
+          }
+        }
       });
     </script>
     {% else %}
@@ -4898,7 +4912,75 @@ def admin_interpreters_stats():
     {% endif %}
     """
     return _render_admin(BODY, "Interpreter Usage",
-                         rows=rows, labels=labels, counts=data_counts, total=total)
+                         rows=rows, labels=labels, counts=data_counts, ids=ids, total=total)
+
+
+@app.get("/admin/interpreters/<int:interp_id>/dreams")
+@admin_required
+def admin_interpreter_dreams(interp_id: int):
+    try: page = max(1, int(request.args.get("page", 1)))
+    except: page = 1
+    per_page = 50
+
+    default_id = int(DEFAULT_INTERPRETER_ID)
+    interp = Interpreter.query.get(interp_id)
+    if interp_id == default_id:
+        # Same fold as the usage page: legacy NULL rows count as "Dreamr".
+        filter_cond = or_(Dream.interpreter_id == default_id, Dream.interpreter_id.is_(None))
+        interp_name = interp.name if interp else "Dreamr"
+    elif interp:
+        filter_cond = (Dream.interpreter_id == interp_id)
+        interp_name = interp.name
+    else:
+        abort(404)
+
+    qry = Dream.query.filter(filter_cond).order_by(Dream.created_at.desc())
+    rows = qry.limit(per_page + 1).offset((page - 1) * per_page).all()
+    has_more = len(rows) > per_page
+    dreams = rows[:per_page]
+
+    BODY = """
+    <h2>Dreams — {{ interp_name }}</h2>
+    <p><a href="{{ url_for('admin_interpreters_stats') }}">&larr; Back to Interpreter Usage</a></p>
+
+    <table style="table-layout:auto">
+      <tr>
+        <th style="width:80px">Image</th>
+        <th style="width:60px">ID</th>
+        <th style="width:80px">User</th>
+        <th style="width:140px">Created</th>
+        <th style="width:100px">Tone</th>
+        <th style="width:70px">Hidden</th>
+        <th style="width:250px">Summary</th>
+      </tr>
+      {% for d in dreams %}
+        <tr>
+          <td>
+            {% if d.image_file and not d.image_file.startswith('placeholder') %}
+              <a href="/static/images/dreams/{{ d.image_file }}" target="_blank" rel="noopener">
+                <img src="/static/images/dreams/{{ d.image_file }}" class="dream-img" alt="Dream {{ d.id }}">
+              </a>
+            {% else %}
+              <div style="width:60px;height:60px;background:#e9ecef;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:24px">💭</div>
+            {% endif %}
+          </td>
+          <td>{{ d.id }}</td>
+          <td><a href="{{ url_for('admin_user_detail', user_id=d.user_id) }}">#{{ d.user_id }}</a></td>
+          <td style="white-space:nowrap">{{ d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else '' }}</td>
+          <td>{{ d.tone or '' }}</td>
+          <td>{{ 'yes' if d.hidden else 'no' }}</td>
+          <td class="text-cell">{{ d.summary or '' }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+    <div class="pagination">
+      {% if page>1 %}<a href="?page={{ page-1 }}">← Prev</a>{% endif %}
+      <span>Page {{ page }}</span>
+      {% if has_more %}<a href="?page={{ page+1 }}">Next →</a>{% endif %}
+    </div>
+    """
+    return _render_admin(BODY, f"Dreams — {interp_name}",
+                         dreams=dreams, interp_name=interp_name, page=page, has_more=has_more)
 
 
 @app.get("/admin/insights")
