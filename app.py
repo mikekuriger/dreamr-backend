@@ -4520,6 +4520,8 @@ ADMIN_SHELL = """<!doctype html><meta charset="utf-8">
       <a href="/admin/users">Users</a>
       <a href="/admin/credit-packs">Credit Packs</a>
       <a href="/admin/moderation">Moderation</a>
+      <a href="/admin/interpreters">Interpreters</a>
+      <a href="/admin/insights">Insights</a>
       <a href="/admin/logout" onclick="event.preventDefault();document.getElementById('al').submit()" style="margin-left:auto">Logout</a>
     </div>
   </nav>
@@ -4742,6 +4744,22 @@ def admin_dashboard():
     pending = db.session.query(func.count(PendingUser.uuid)).scalar()
     recent_payments = (db.session.query(PaymentTransaction)
                        .order_by(desc(PaymentTransaction.created_at)).limit(100).all())
+
+    # Dream volume, last 30 days (zero-filled so the line doesn't skip gaps)
+    volume_days = 30
+    volume_cutoff = datetime.utcnow() - timedelta(days=volume_days)
+    daily_raw = dict(
+        db.session.query(func.date(Dream.created_at), func.count(Dream.id))
+        .filter(Dream.created_at >= volume_cutoff)
+        .group_by(func.date(Dream.created_at))
+        .all()
+    )
+    volume_labels, volume_counts = [], []
+    for i in range(volume_days, -1, -1):
+        day = (datetime.utcnow() - timedelta(days=i)).date()
+        volume_labels.append(day.strftime("%m-%d"))
+        volume_counts.append(daily_raw.get(day, 0))
+
     BODY = """
     <h2>Dashboard</h2>
     <div style="display:flex;gap:12px;margin:16px 0">
@@ -4750,7 +4768,34 @@ def admin_dashboard():
       <div class="msg">Active/trial subs: <b>{{ active_subs }}</b></div>
       <div class="msg">Pending signups: <b>{{ pending }}</b></div>
     </div>
-    
+
+    <h3>Dream volume — last {{ volume_days }} days</h3>
+    <div class="section">
+      <canvas id="volumeChart" height="80"></canvas>
+    </div>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <script>
+      new Chart(document.getElementById('volumeChart'), {
+        type: 'line',
+        data: {
+          labels: {{ volume_labels|tojson }},
+          datasets: [{
+            label: 'Dreams logged',
+            data: {{ volume_counts|tojson }},
+            borderColor: '#0a58ca',
+            backgroundColor: 'rgba(10,88,202,0.1)',
+            tension: 0.25,
+            fill: true,
+            pointRadius: 2,
+          }]
+        },
+        options: {
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true, ticks: { precision: 0 } } }
+        }
+      });
+    </script>
+
     <h3>Recent payments</h3>
     <table>
       <tr><th>ID</th><th>User</th><th>Amount</th><th>Status</th><th>Provider</th><th>When</th></tr>
@@ -4769,7 +4814,176 @@ def admin_dashboard():
     return _render_admin(BODY, "Dashboard",
                          total_users=total_users, total_dreams=total_dreams,
                          active_subs=active_subs, pending=pending,
-                         recent_payments=recent_payments)
+                         recent_payments=recent_payments,
+                         volume_days=volume_days, volume_labels=volume_labels, volume_counts=volume_counts)
+
+
+@app.get("/admin/interpreters")
+@admin_required
+def admin_interpreters_stats():
+    counts = dict(
+        db.session.query(Dream.interpreter_id, func.count(Dream.id))
+        .group_by(Dream.interpreter_id)
+        .all()
+    )
+    interpreters = {i.id: i for i in Interpreter.query.all()}
+    total = sum(counts.values()) or 1
+
+    rows = []
+    for interp_id, cnt in counts.items():
+        interp = interpreters.get(interp_id)
+        rows.append({
+            "label": interp.alias if interp else "Default (no persona)",
+            "category": interp.category if interp else "—",
+            "access_tier": interp.access_tier if interp else "—",
+            "count": cnt,
+            "pct": cnt / total * 100,
+        })
+    rows.sort(key=lambda r: r["count"], reverse=True)
+
+    labels = [r["label"] for r in rows]
+    data_counts = [r["count"] for r in rows]
+
+    BODY = """
+    <h2>Interpreter Usage</h2>
+    <p style="color:#6c757d">Counts every dream ever assigned an interpreter (including hidden dreams). "Default (no persona)" is dreams analyzed without picking an interpreter.</p>
+
+    {% if rows %}
+    <div class="section" style="max-width:520px">
+      <canvas id="interpreterChart"></canvas>
+    </div>
+
+    <table>
+      <tr><th>Interpreter</th><th style="width:120px">Category</th><th style="width:100px">Tier</th><th style="width:100px">Dreams</th><th style="width:100px">Share</th></tr>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.label }}</td>
+        <td>{{ row.category }}</td>
+        <td>{{ row.access_tier }}</td>
+        <td>{{ row.count }}</td>
+        <td>{{ '%.1f'|format(row.pct) }}%</td>
+      </tr>
+      {% endfor %}
+      <tr><td colspan="3"><b>Total</b></td><td><b>{{ total }}</b></td><td>100.0%</td></tr>
+    </table>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <script>
+      new Chart(document.getElementById('interpreterChart'), {
+        type: 'pie',
+        data: {
+          labels: {{ labels|tojson }},
+          datasets: [{
+            data: {{ counts|tojson }},
+            backgroundColor: [
+              '#0a58ca','#28a745','#ffc107','#dc3545','#6f42c1','#20c997',
+              '#fd7e14','#17a2b8','#e83e8c','#6c757d','#343a40','#adb5bd'
+            ]
+          }]
+        },
+        options: { plugins: { legend: { position: 'right' } } }
+      });
+    </script>
+    {% else %}
+      <div class="msg">No dreams with an interpreter recorded yet.</div>
+    {% endif %}
+    """
+    return _render_admin(BODY, "Interpreter Usage",
+                         rows=rows, labels=labels, counts=data_counts, total=total)
+
+
+@app.get("/admin/insights")
+@admin_required
+def admin_insights():
+    # Tone distribution — Dream.tone is set by the analysis step; NULL means
+    # not yet analyzed (or was a Question/Decline, which skip tone entirely).
+    tone_counts = dict(
+        db.session.query(Dream.tone, func.count(Dream.id))
+        .group_by(Dream.tone)
+        .all()
+    )
+    tone_total = sum(tone_counts.values()) or 1
+    tone_rows = sorted(
+        [{"label": t or "Not set", "count": c, "pct": c / tone_total * 100}
+         for t, c in tone_counts.items()],
+        key=lambda r: r["count"], reverse=True,
+    )
+    tone_labels = [r["label"] for r in tone_rows]
+    tone_data = [r["count"] for r in tone_rows]
+
+    # Signup source — only Apple Sign-In is distinguishable in the schema
+    # today (apple_user_id is set). Google/Facebook/email all authenticate
+    # by email match with nothing recorded to tell them apart, so this is
+    # honestly a 2-way split, not a full provider breakdown.
+    apple_count = db.session.query(func.count(User.id)).filter(User.apple_user_id.isnot(None)).scalar()
+    other_count = db.session.query(func.count(User.id)).filter(User.apple_user_id.is_(None)).scalar()
+
+    BODY = """
+    <h2>Insights</h2>
+
+    <h3>Tone distribution</h3>
+    <p style="color:#6c757d">Every analyzed dream's AI-assigned tone. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone).</p>
+    {% if tone_rows %}
+    <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
+      <div class="section" style="max-width:420px;flex:1 1 320px">
+        <canvas id="toneChart"></canvas>
+      </div>
+      <table style="flex:1 1 320px">
+        <tr><th>Tone</th><th style="width:100px">Dreams</th><th style="width:100px">Share</th></tr>
+        {% for row in tone_rows %}
+        <tr><td>{{ row.label }}</td><td>{{ row.count }}</td><td>{{ '%.1f'|format(row.pct) }}%</td></tr>
+        {% endfor %}
+      </table>
+    </div>
+    {% else %}
+      <div class="msg">No tones recorded yet.</div>
+    {% endif %}
+
+    <h3 style="margin-top:32px">Signup source</h3>
+    <p style="color:#6c757d">Apple Sign-In is the only provider tracked separately in the database today — Google, Facebook, and email/password signups are all indistinguishable from stored data (they authenticate by email match, with no provider column recorded). "Other" below is all three combined, not a single provider.</p>
+    <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
+      <div class="section" style="max-width:420px;flex:1 1 320px">
+        <canvas id="sourceChart"></canvas>
+      </div>
+      <table style="flex:1 1 320px">
+        <tr><th>Source</th><th style="width:100px">Users</th></tr>
+        <tr><td>Apple Sign-In</td><td>{{ apple_count }}</td></tr>
+        <tr><td>Other (Google / Facebook / email)</td><td>{{ other_count }}</td></tr>
+      </table>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+    <script>
+      {% if tone_rows %}
+      new Chart(document.getElementById('toneChart'), {
+        type: 'pie',
+        data: {
+          labels: {{ tone_labels|tojson }},
+          datasets: [{
+            data: {{ tone_data|tojson }},
+            backgroundColor: [
+              '#0a58ca','#28a745','#ffc107','#dc3545','#6f42c1','#20c997',
+              '#fd7e14','#17a2b8','#e83e8c','#6c757d'
+            ]
+          }]
+        },
+        options: { plugins: { legend: { position: 'right' } } }
+      });
+      {% endif %}
+      new Chart(document.getElementById('sourceChart'), {
+        type: 'pie',
+        data: {
+          labels: ['Apple Sign-In', 'Other (Google / Facebook / email)'],
+          datasets: [{ data: [{{ apple_count }}, {{ other_count }}], backgroundColor: ['#151515', '#adb5bd'] }]
+        },
+        options: { plugins: { legend: { position: 'right' } } }
+      });
+    </script>
+    """
+    return _render_admin(BODY, "Insights",
+                         tone_rows=tone_rows, tone_labels=tone_labels, tone_data=tone_data,
+                         apple_count=apple_count, other_count=other_count)
+
 
 @app.get("/admin/users")
 @admin_required
@@ -4780,6 +4994,11 @@ def admin_users_list():
     except: per_page = 50
     q = (request.args.get("q") or "").strip()
     sort = request.args.get("sort", "-signup")
+    inactive_days_raw = (request.args.get("inactive_days") or "").strip()
+    try:
+        inactive_days = max(1, int(inactive_days_raw)) if inactive_days_raw else None
+    except ValueError:
+        inactive_days = None
 
     last_dream_subq = (db.session.query(Dream.user_id, func.max(Dream.created_at).label("last_dream"))
                        .group_by(Dream.user_id).subquery())
@@ -4789,6 +5008,19 @@ def admin_users_list():
         like = f"%{q}%"
         qry = qry.filter(or_(User.email.ilike(like), User.first_name.ilike(like)))
 
+    # Join once, reused by both the inactive filter and last_dream sorting.
+    needs_last_dream_join = sort in ("last_dream", "-last_dream") or inactive_days is not None
+    if needs_last_dream_join:
+        qry = qry.outerjoin(last_dream_subq, User.id == last_dream_subq.c.user_id)
+
+    if inactive_days is not None:
+        # "Gone quiet" = has logged at least one dream, but not recently.
+        # Users who've never dreamed at all are a different (bigger,
+        # less alarming) bucket and are excluded here on purpose.
+        cutoff = datetime.utcnow() - timedelta(days=inactive_days)
+        qry = qry.filter(last_dream_subq.c.last_dream.isnot(None),
+                          last_dream_subq.c.last_dream < cutoff)
+
     if sort == "email":
         qry = qry.order_by(User.email.asc())
     elif sort == "-email":
@@ -4796,13 +5028,11 @@ def admin_users_list():
     elif sort == "name":
         qry = qry.order_by(User.first_name.asc(), User.email.asc())
     elif sort == "last_dream":
-        qry = (qry.outerjoin(last_dream_subq, User.id == last_dream_subq.c.user_id)
-                  .order_by(last_dream_subq.c.last_dream.is_(None).asc(),
-                            last_dream_subq.c.last_dream.desc()))
+        qry = qry.order_by(last_dream_subq.c.last_dream.is_(None).asc(),
+                            last_dream_subq.c.last_dream.desc())
     elif sort == "-last_dream":
-        qry = (qry.outerjoin(last_dream_subq, User.id == last_dream_subq.c.user_id)
-                  .order_by(last_dream_subq.c.last_dream.is_(None).desc(),
-                            last_dream_subq.c.last_dream.asc()))
+        qry = qry.order_by(last_dream_subq.c.last_dream.is_(None).desc(),
+                            last_dream_subq.c.last_dream.asc())
     elif sort == "id":
         qry = qry.order_by(User.id.asc())
     else:  # -signup (default)
@@ -4839,12 +5069,18 @@ def admin_users_list():
         <option value="last_dream" {% if sort=='last_dream' %}selected{% endif %}>Last Dream ↓</option>
         <option value="-last_dream" {% if sort=='-last_dream' %}selected{% endif %}>Last Dream ↑</option>
       </select>
+      <select name="inactive_days" style="width:220px;display:inline-block">
+        <option value="" {% if not inactive_days %}selected{% endif %}>All users</option>
+        <option value="14" {% if inactive_days==14 %}selected{% endif %}>Inactive 14+ days (has dreamed before)</option>
+        <option value="30" {% if inactive_days==30 %}selected{% endif %}>Inactive 30+ days (has dreamed before)</option>
+        <option value="60" {% if inactive_days==60 %}selected{% endif %}>Inactive 60+ days (has dreamed before)</option>
+      </select>
       <button type="submit">Search</button>
     </form>
     {% macro sort_link(label, key) %}
       {% set toggle = '-' + key if sort == key else key %}
       {% set arrow = ' ↓' if sort == key else (' ↑' if sort == '-' + key else '') %}
-      <a href="?sort={{ toggle }}&q={{ q }}&per_page={{ per_page }}" style="color:inherit;text-decoration:none;white-space:nowrap">{{ label }}{{ arrow }}</a>
+      <a href="?sort={{ toggle }}&q={{ q }}&per_page={{ per_page }}&inactive_days={{ inactive_days or '' }}" style="color:inherit;text-decoration:none;white-space:nowrap">{{ label }}{{ arrow }}</a>
     {% endmacro %}
     <table style="table-layout:auto">
       <tr>
@@ -4876,15 +5112,16 @@ def admin_users_list():
       {% endfor %}
     </table>
     <div class="pagination">
-      {% if page>1 %}<a href="?page={{ page-1 }}&per_page={{ per_page }}&q={{ q }}&sort={{ sort }}">← Prev</a>{% endif %}
+      {% if page>1 %}<a href="?page={{ page-1 }}&per_page={{ per_page }}&q={{ q }}&sort={{ sort }}&inactive_days={{ inactive_days or '' }}">← Prev</a>{% endif %}
       <span>Page {{ page }}</span>
-      {% if has_more %}<a href="?page={{ page+1 }}&per_page={{ per_page }}&q={{ q }}&sort={{ sort }}">Next →</a>{% endif %}
+      {% if has_more %}<a href="?page={{ page+1 }}&per_page={{ per_page }}&q={{ q }}&sort={{ sort }}&inactive_days={{ inactive_days or '' }}">Next →</a>{% endif %}
     </div>
     """
     return _render_admin(BODY, "Users",
                          users=users, latest_subs=latest_subs, credits_map=credits_map,
                          last_dreams=last_dreams,
-                         page=page, per_page=per_page, q=q, sort=sort, has_more=has_more)
+                         page=page, per_page=per_page, q=q, sort=sort, has_more=has_more,
+                         inactive_days=inactive_days)
 
 @app.get("/admin/users/<int:user_id>")
 @admin_required
@@ -4895,6 +5132,7 @@ def admin_user_detail(user_id: int):
     credits = UserCredits.query.get(u.id)
     dreams = (Dream.query.filter_by(user_id=u.id)
               .order_by(Dream.created_at.desc()).limit(50).all())
+    interpreters = {i.id: i for i in Interpreter.query.all()}
     payments = (PaymentTransaction.query.filter_by(user_id=u.id)
                 .order_by(PaymentTransaction.created_at.desc()).all())
     plans = (SubscriptionPlan.query
@@ -5032,6 +5270,7 @@ def admin_user_detail(user_id: int):
         <th style="width:60px">ID</th>
         <th style="width:140px">Created</th>
         <th style="width:70px">Hidden</th>
+        <th style="width:120px">Interpreter</th>
         <th style="width:200px">Summary</th>
         <th style="width:250px">Text</th>
         <th style="width:250px">Analysis</th>
@@ -5041,7 +5280,9 @@ def admin_user_detail(user_id: int):
         <tr>
           <td>
             {% if d.image_file and not d.image_file.startswith('placeholder') %}
-              <img src="/static/images/dreams/{{ d.image_file }}" class="dream-img" alt="Dream {{ d.id }}">
+              <a href="/static/images/dreams/{{ d.image_file }}" target="_blank" rel="noopener">
+                <img src="/static/images/dreams/{{ d.image_file }}" class="dream-img" alt="Dream {{ d.id }}">
+              </a>
             {% else %}
               <div style="width:60px;height:60px;background:#e9ecef;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:24px">💭</div>
             {% endif %}
@@ -5049,6 +5290,7 @@ def admin_user_detail(user_id: int):
           <td>{{ d.id }}</td>
           <td style="white-space:nowrap">{{ d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else '' }}</td>
           <td>{{ 'yes' if d.hidden else 'no' }}</td>
+          <td>{{ interpreters[d.interpreter_id].alias if d.interpreter_id in interpreters else 'Default' }}</td>
           <td class="text-cell">{{ d.summary or '' }}</td>
           <td class="text-cell">{{ d.text or '' }}</td>
           <td class="text-cell">{{ d.analysis or '' }}</td>
@@ -5101,7 +5343,8 @@ def admin_user_detail(user_id: int):
     </details>
     """
     return _render_admin(BODY, f"User {u.id}",
-                         u=u, subs=subs, credits=credits, dreams=dreams, payments=payments, plans=plans, current_sub=current_sub)
+                         u=u, subs=subs, credits=credits, dreams=dreams, payments=payments, plans=plans,
+                         current_sub=current_sub, interpreters=interpreters)
 
 # Optional: debug
 @app.get("/admin/debug")
