@@ -4827,13 +4827,22 @@ def admin_interpreters_stats():
         .all()
     )
     interpreters = {i.id: i for i in Interpreter.query.all()}
+
+    # NULL interpreter_id predates the interpreter feature entirely (old
+    # dreams from before it existed) — "Dreamr" (DEFAULT_INTERPRETER_ID) is
+    # the current default, so fold that legacy bucket into it rather than
+    # showing a separate "no persona" slice.
+    default_id = int(DEFAULT_INTERPRETER_ID)
+    legacy_none = counts.pop(None, 0)
+    counts[default_id] = counts.get(default_id, 0) + legacy_none
+
     total = sum(counts.values()) or 1
 
     rows = []
     for interp_id, cnt in counts.items():
         interp = interpreters.get(interp_id)
         rows.append({
-            "label": interp.name if interp else "Default (no persona)",
+            "label": interp.name if interp else f"Unknown (id {interp_id})",
             "category": interp.category if interp else "—",
             "access_tier": interp.access_tier if interp else "—",
             "count": cnt,
@@ -4846,7 +4855,7 @@ def admin_interpreters_stats():
 
     BODY = """
     <h2>Interpreter Usage</h2>
-    <p style="color:#6c757d">Counts every dream ever assigned an interpreter (including hidden dreams). "Default (no persona)" is dreams analyzed without picking an interpreter.</p>
+    <p style="color:#6c757d">Counts every dream ever analyzed (including hidden dreams). Dreams from before the interpreter feature existed have no interpreter_id and are folded into "Dreamr", the current default.</p>
 
     {% if rows %}
     <div class="section" style="max-width:520px">
@@ -5133,6 +5142,7 @@ def admin_user_detail(user_id: int):
     dreams = (Dream.query.filter_by(user_id=u.id)
               .order_by(Dream.created_at.desc()).limit(50).all())
     interpreters = {i.id: i for i in Interpreter.query.all()}
+    default_interpreter_name = interpreters[int(DEFAULT_INTERPRETER_ID)].name if int(DEFAULT_INTERPRETER_ID) in interpreters else "Default"
     payments = (PaymentTransaction.query.filter_by(user_id=u.id)
                 .order_by(PaymentTransaction.created_at.desc()).all())
     plans = (SubscriptionPlan.query
@@ -5290,7 +5300,7 @@ def admin_user_detail(user_id: int):
           <td>{{ d.id }}</td>
           <td style="white-space:nowrap">{{ d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else '' }}</td>
           <td>{{ 'yes' if d.hidden else 'no' }}</td>
-          <td>{{ interpreters[d.interpreter_id].name if d.interpreter_id in interpreters else 'Default' }}</td>
+          <td>{{ interpreters[d.interpreter_id].name if d.interpreter_id in interpreters else default_interpreter_name }}</td>
           <td class="text-cell">{{ d.summary or '' }}</td>
           <td class="text-cell">{{ d.text or '' }}</td>
           <td class="text-cell">{{ d.analysis or '' }}</td>
@@ -5344,7 +5354,8 @@ def admin_user_detail(user_id: int):
     """
     return _render_admin(BODY, f"User {u.id}",
                          u=u, subs=subs, credits=credits, dreams=dreams, payments=payments, plans=plans,
-                         current_sub=current_sub, interpreters=interpreters)
+                         current_sub=current_sub, interpreters=interpreters,
+                         default_interpreter_name=default_interpreter_name)
 
 # Optional: debug
 @app.get("/admin/debug")
