@@ -4833,7 +4833,7 @@ def admin_interpreters_stats():
     for interp_id, cnt in counts.items():
         interp = interpreters.get(interp_id)
         rows.append({
-            "label": interp.alias if interp else "Default (no persona)",
+            "label": interp.name if interp else "Default (no persona)",
             "category": interp.category if interp else "—",
             "access_tier": interp.access_tier if interp else "—",
             "count": cnt,
@@ -5290,7 +5290,7 @@ def admin_user_detail(user_id: int):
           <td>{{ d.id }}</td>
           <td style="white-space:nowrap">{{ d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else '' }}</td>
           <td>{{ 'yes' if d.hidden else 'no' }}</td>
-          <td>{{ interpreters[d.interpreter_id].alias if d.interpreter_id in interpreters else 'Default' }}</td>
+          <td>{{ interpreters[d.interpreter_id].name if d.interpreter_id in interpreters else 'Default' }}</td>
           <td class="text-cell">{{ d.summary or '' }}</td>
           <td class="text-cell">{{ d.text or '' }}</td>
           <td class="text-cell">{{ d.analysis or '' }}</td>
