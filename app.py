@@ -4990,22 +4990,56 @@ def admin_interpreter_dreams(interp_id: int):
                          dreams=dreams, interp_name=interp_name, page=page, has_more=has_more)
 
 
+# The 8 tones the current "dream" prompt actually asks for (see prompts.py).
+# Older iterations of this feature let GPT pick a tone freely, so historical
+# dreams carry a long tail of one-off variants — word-order swaps, markdown
+# artifacts, translations, and genuinely different old schemes. Merge the
+# former into their matching canonical tone; bucket the latter honestly as
+# "Other (legacy tone)" rather than force-fitting them somewhere wrong.
+CANONICAL_TONES = [
+    "Peaceful / gentle", "Epic / heroic", "Whimsical / surreal", "Nightmarish / dark",
+    "Romantic / nostalgic", "Ancient / mythic", "Futuristic / uncanny", "Elegant / ornate",
+]
+_TONE_TRANSLATIONS = {
+    "romántico / nostálgico": "Romantic / nostalgic",
+}
+
+
+def _normalize_tone(raw: str | None) -> str:
+    if not raw or not raw.strip():
+        return "Not set"
+    cleaned = raw.strip().lstrip("*").strip()
+    low = cleaned.lower()
+    if low in _TONE_TRANSLATIONS:
+        return _TONE_TRANSLATIONS[low]
+    for canonical in CANONICAL_TONES:
+        keywords = [w.strip().lower() for w in canonical.split("/")]
+        if any(kw in low for kw in keywords):
+            return canonical
+    return "Other (legacy tone)"
+
+
 @app.get("/admin/insights")
 @admin_required
 def admin_insights():
     # Tone distribution — Dream.tone is set by the analysis step; NULL means
     # not yet analyzed (or was a Question/Decline, which skip tone entirely).
     # Excludes TEST_ACCOUNT_USER_IDS so dev testing doesn't skew the chart.
-    tone_counts = dict(
+    raw_tone_counts = dict(
         db.session.query(Dream.tone, func.count(Dream.id))
         .filter(Dream.user_id.notin_(TEST_ACCOUNT_USER_IDS))
         .group_by(Dream.tone)
         .all()
     )
+    tone_counts: dict[str, int] = {}
+    for raw, cnt in raw_tone_counts.items():
+        label = _normalize_tone(raw)
+        tone_counts[label] = tone_counts.get(label, 0) + cnt
+
     tone_total = sum(tone_counts.values()) or 1
     tone_rows = sorted(
-        [{"label": t or "Not set", "count": c, "pct": c / tone_total * 100}
-         for t, c in tone_counts.items()],
+        [{"label": label, "count": c, "pct": c / tone_total * 100}
+         for label, c in tone_counts.items()],
         key=lambda r: r["count"], reverse=True,
     )
     tone_labels = [r["label"] for r in tone_rows]
@@ -5028,7 +5062,7 @@ def admin_insights():
     <p style="color:#6c757d">Excludes test/dev accounts (user id {{ test_ids }}) from both charts below.</p>
 
     <h3>Tone distribution</h3>
-    <p style="color:#6c757d">Every analyzed dream's AI-assigned tone. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone).</p>
+    <p style="color:#6c757d">Every analyzed dream's AI-assigned tone, normalized to the 8 tones the current prompt asks for. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone). "Other (legacy tone)" is dreams from older iterations of this feature that used a different, freer tone scheme — not merged into the current 8 since they don't actually match any of them.</p>
     {% if tone_rows %}
     <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
       <div class="section" style="max-width:420px;flex:1 1 320px">
