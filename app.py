@@ -5062,7 +5062,7 @@ def admin_insights():
     <p style="color:#6c757d">Excludes test/dev accounts (user id {{ test_ids }}) from both charts below.</p>
 
     <h3>Tone distribution</h3>
-    <p style="color:#6c757d">Every analyzed dream's AI-assigned tone, normalized to the 8 tones the current prompt asks for. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone). "Other (legacy tone)" is dreams from older iterations of this feature that used a different, freer tone scheme — not merged into the current 8 since they don't actually match any of them.</p>
+    <p style="color:#6c757d">Every analyzed dream's AI-assigned tone, normalized to the 8 tones the current prompt asks for. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone). "Other (legacy tone)" is dreams from older iterations of this feature that used a different, freer tone scheme — not merged into the current 8 since they don't actually match any of them. Click a slice or row to see those dreams.</p>
     {% if tone_rows %}
     <div style="display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap">
       <div class="section" style="max-width:420px;flex:1 1 320px">
@@ -5071,7 +5071,7 @@ def admin_insights():
       <table style="flex:1 1 320px">
         <tr><th>Tone</th><th style="width:100px">Dreams</th><th style="width:100px">Share</th></tr>
         {% for row in tone_rows %}
-        <tr><td>{{ row.label }}</td><td>{{ row.count }}</td><td>{{ '%.1f'|format(row.pct) }}%</td></tr>
+        <tr><td><a href="{{ url_for('admin_tone_dreams', tone=row.label) }}">{{ row.label }}</a></td><td>{{ row.count }}</td><td>{{ '%.1f'|format(row.pct) }}%</td></tr>
         {% endfor %}
       </table>
     </div>
@@ -5095,10 +5095,11 @@ def admin_insights():
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
     <script>
       {% if tone_rows %}
+      const toneChartLabels = {{ tone_labels|tojson }};
       new Chart(document.getElementById('toneChart'), {
         type: 'pie',
         data: {
-          labels: {{ tone_labels|tojson }},
+          labels: toneChartLabels,
           datasets: [{
             data: {{ tone_data|tojson }},
             backgroundColor: [
@@ -5107,7 +5108,18 @@ def admin_insights():
             ]
           }]
         },
-        options: { plugins: { legend: { position: 'right' } } }
+        options: {
+          plugins: { legend: { position: 'right' } },
+          onClick: (evt, elements) => {
+            if (elements.length > 0) {
+              const label = toneChartLabels[elements[0].index];
+              window.location = '/admin/insights/tone-dreams?tone=' + encodeURIComponent(label);
+            }
+          },
+          onHover: (evt, elements) => {
+            evt.native.target.style.cursor = elements.length > 0 ? 'pointer' : 'default';
+          }
+        }
       });
       {% endif %}
       new Chart(document.getElementById('sourceChart'), {
@@ -5124,6 +5136,73 @@ def admin_insights():
                          tone_rows=tone_rows, tone_labels=tone_labels, tone_data=tone_data,
                          apple_count=apple_count, other_count=other_count,
                          test_ids=", ".join(str(i) for i in sorted(TEST_ACCOUNT_USER_IDS)))
+
+
+@app.get("/admin/insights/tone-dreams")
+@admin_required
+def admin_tone_dreams():
+    tone_label = (request.args.get("tone") or "").strip()
+    if not tone_label:
+        abort(404)
+    try: page = max(1, int(request.args.get("page", 1)))
+    except: page = 1
+    per_page = 50
+
+    # Normalization happens in Python (not SQL), so filter the same way the
+    # summary chart does: pull candidates, then match by normalized label.
+    candidates = (Dream.query
+                  .filter(Dream.user_id.notin_(TEST_ACCOUNT_USER_IDS))
+                  .order_by(Dream.created_at.desc())
+                  .all())
+    matching = [d for d in candidates if _normalize_tone(d.tone) == tone_label]
+    total = len(matching)
+    start = (page - 1) * per_page
+    dreams = matching[start:start + per_page]
+    has_more = start + per_page < total
+
+    BODY = """
+    <h2>Dreams — {{ tone_label }}</h2>
+    <p><a href="{{ url_for('admin_insights') }}">&larr; Back to Insights</a></p>
+    <p style="color:#6c757d">{{ total }} dream(s). "Raw tone" is the actual stored value before normalization.</p>
+
+    <table style="table-layout:auto">
+      <tr>
+        <th style="width:80px">Image</th>
+        <th style="width:60px">ID</th>
+        <th style="width:80px">User</th>
+        <th style="width:140px">Created</th>
+        <th style="width:130px">Raw tone</th>
+        <th style="width:70px">Hidden</th>
+        <th style="width:250px">Summary</th>
+      </tr>
+      {% for d in dreams %}
+        <tr>
+          <td>
+            {% if d.image_file and not d.image_file.startswith('placeholder') %}
+              <a href="/static/images/dreams/{{ d.image_file }}" target="_blank" rel="noopener">
+                <img src="/static/images/dreams/{{ d.image_file }}" class="dream-img" alt="Dream {{ d.id }}">
+              </a>
+            {% else %}
+              <div style="width:60px;height:60px;background:#e9ecef;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:24px">💭</div>
+            {% endif %}
+          </td>
+          <td>{{ d.id }}</td>
+          <td><a href="{{ url_for('admin_user_detail', user_id=d.user_id) }}">#{{ d.user_id }}</a></td>
+          <td style="white-space:nowrap">{{ d.created_at.strftime('%Y-%m-%d %H:%M') if d.created_at else '' }}</td>
+          <td>{{ d.tone or '—' }}</td>
+          <td>{{ 'yes' if d.hidden else 'no' }}</td>
+          <td class="text-cell">{{ d.summary or '' }}</td>
+        </tr>
+      {% endfor %}
+    </table>
+    <div class="pagination">
+      {% if page>1 %}<a href="?tone={{ tone_label|urlencode }}&page={{ page-1 }}">← Prev</a>{% endif %}
+      <span>Page {{ page }}</span>
+      {% if has_more %}<a href="?tone={{ tone_label|urlencode }}&page={{ page+1 }}">Next →</a>{% endif %}
+    </div>
+    """
+    return _render_admin(BODY, f"Dreams — {tone_label}",
+                         dreams=dreams, tone_label=tone_label, page=page, has_more=has_more, total=total)
 
 
 @app.get("/admin/users")
