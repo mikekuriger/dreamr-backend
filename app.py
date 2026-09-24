@@ -3023,6 +3023,26 @@ def get_interpreter_for_user(user_id: int, interpreter_id):
     return interp
 
 
+# A handful of real dreams ended up with the model's own refusal sentence
+# ("I'm sorry, but I can't assist with that request.") stored and shown as
+# if it were the actual analysis — gpt-4o occasionally refuses outright on
+# disturbing/graphic dream content (its own guardrail, separate from this
+# app's moderation.check() which screens output *content*, not refusals).
+# When that happens there are no Analysis/Summary/Tone/Type markers at all,
+# so the parser's "show raw content" fallback was displaying the refusal
+# text itself. Only meaningful to check when no markers were found — a
+# real analysis always starts with "**Analysis:**" per the prompt, so this
+# never risks misfiring on legitimate content that happens to be empathetic.
+_LLM_REFUSAL_PATTERN = re.compile(
+    r"^\s*i'?m (sorry|unable|here to assist)|i can'?t assist|i cannot assist",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_llm_refusal(text: str | None) -> bool:
+    return bool(text) and bool(_LLM_REFUSAL_PATTERN.search(text[:200]))
+
+
 # dream analysis
 @app.route("/api/chat", methods=["POST"])
 @login_required
@@ -3197,7 +3217,20 @@ def chat():
             ).strip()
             analysis = content_without_type or content
             logger.debug(f"Not Dream: {analysis}")
-            
+
+            # The model refused outright rather than declining to analyze via
+            # the expected Type: Decline format — don't show the raw refusal
+            # sentence to the user as if it were their dream interpretation.
+            if _looks_like_llm_refusal(analysis):
+                logger.warning(
+                    "[REFUSAL] model refused dream=%s user=%s content=%r",
+                    dream.id, current_user.id, content[:200],
+                )
+                is_nonsense = True
+                analysis = moderation.OUTPUT_FALLBACK_MESSAGE
+                summary = "Analysis unavailable"
+                tone = None
+
 
         logger.debug(f"[parsed] is_question={is_question} is_nonsense={is_nonsense} tone={tone} summary_present={bool(summary)}")
 
