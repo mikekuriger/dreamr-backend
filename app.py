@@ -1590,6 +1590,13 @@ def _send_hard_block_alert(user_id, label, result):
         )
 
 
+# Accounts used for manual/dev testing (random test dreams, etc.) — excluded
+# from admin aggregate reporting (Insights, Interpreter usage) so they don't
+# skew the numbers. Not excluded from per-user pages like /admin/users/<id>,
+# where you still want to see everything on that account.
+TEST_ACCOUNT_USER_IDS = {1}
+
+
 def admin_required(fn):
     from functools import wraps
     @wraps(fn)
@@ -4988,8 +4995,10 @@ def admin_interpreter_dreams(interp_id: int):
 def admin_insights():
     # Tone distribution — Dream.tone is set by the analysis step; NULL means
     # not yet analyzed (or was a Question/Decline, which skip tone entirely).
+    # Excludes TEST_ACCOUNT_USER_IDS so dev testing doesn't skew the chart.
     tone_counts = dict(
         db.session.query(Dream.tone, func.count(Dream.id))
+        .filter(Dream.user_id.notin_(TEST_ACCOUNT_USER_IDS))
         .group_by(Dream.tone)
         .all()
     )
@@ -5005,12 +5014,18 @@ def admin_insights():
     # Signup source — only Apple Sign-In is distinguishable in the schema
     # today (apple_user_id is set). Google/Facebook/email all authenticate
     # by email match with nothing recorded to tell them apart, so this is
-    # honestly a 2-way split, not a full provider breakdown.
-    apple_count = db.session.query(func.count(User.id)).filter(User.apple_user_id.isnot(None)).scalar()
-    other_count = db.session.query(func.count(User.id)).filter(User.apple_user_id.is_(None)).scalar()
+    # honestly a 2-way split, not a full provider breakdown. Also excludes
+    # TEST_ACCOUNT_USER_IDS.
+    apple_count = (db.session.query(func.count(User.id))
+                   .filter(User.apple_user_id.isnot(None), User.id.notin_(TEST_ACCOUNT_USER_IDS))
+                   .scalar())
+    other_count = (db.session.query(func.count(User.id))
+                   .filter(User.apple_user_id.is_(None), User.id.notin_(TEST_ACCOUNT_USER_IDS))
+                   .scalar())
 
     BODY = """
     <h2>Insights</h2>
+    <p style="color:#6c757d">Excludes test/dev accounts (user id {{ test_ids }}) from both charts below.</p>
 
     <h3>Tone distribution</h3>
     <p style="color:#6c757d">Every analyzed dream's AI-assigned tone. "Not set" is dreams not yet analyzed, or Questions/Declines (which skip tone).</p>
@@ -5073,7 +5088,8 @@ def admin_insights():
     """
     return _render_admin(BODY, "Insights",
                          tone_rows=tone_rows, tone_labels=tone_labels, tone_data=tone_data,
-                         apple_count=apple_count, other_count=other_count)
+                         apple_count=apple_count, other_count=other_count,
+                         test_ids=", ".join(str(i) for i in sorted(TEST_ACCOUNT_USER_IDS)))
 
 
 @app.get("/admin/users")
