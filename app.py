@@ -3004,7 +3004,7 @@ def get_interpreter_for_user(user_id: int, interpreter_id):
             return None  # invalid id -> default
             logger.debug("[get_interpreter_for_user] None")
 
-    if iid == DEFAULT_INTERPRETER_ID:
+    if iid == int(DEFAULT_INTERPRETER_ID):
         return None  # default: no overlay
         logger.debug("[get_interpreter_for_user] Default")
 
