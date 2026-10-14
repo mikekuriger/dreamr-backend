@@ -3104,6 +3104,11 @@ def chat():
 
     logger.debug(f"{current_user.id} - {interpreter_id}")
     logger.debug(f"[get_interpreter_for_user] {interp}")
+    logger.info(
+        "[interpreter] user=%s requested=%r applied=%s model=%s",
+        current_user.id, interpreter_id,
+        getattr(interp, "id", None) if interp else "none (no overlay)", CHAT_MODEL,
+    )
 
     overlay = ""
     if interp:

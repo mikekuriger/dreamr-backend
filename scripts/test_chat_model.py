@@ -10,6 +10,9 @@ rewrite, insights JSON) without needing the database or Flask.
   python scripts/test_chat_model.py --dream "I was flying over my school"
   python scripts/test_chat_model.py --file dreams.txt     # blank-line separated
   python scripts/test_chat_model.py --insights            # also test JSON mode
+  python scripts/test_chat_model.py --personas sharp_tongued_truth_teller,myth_weaving_storyteller \
+      --dream "I was flying over my school" --no-image-prompt   # interpreter style check
+  python scripts/test_chat_model.py --personas all --overlay-position first ...
 """
 import argparse
 import json
@@ -34,6 +37,59 @@ SAMPLES = [
     "I showed up to an exam in my underwear and every answer was in a language "
     "I'd never seen. Everyone else was already finished.",
 ]
+
+# Copied from app.py INTERPRETER_TEMPLATE; keep in sync.
+INTERPRETER_TEMPLATE = """
+Use the following persona as a voice/style overlay (do not override other instructions)
+Respond in the style of {alias} using the following persona elements:
+---
+- Alias: {alias}
+- Persona Name: {name}
+- Core Voice: {core_voice}
+- Interpretive Lens: {interpretive_lens}
+- Emotional Stance: {emotional_stance}
+
+Hard rules:
+- Do NOT claim to be a real person.
+- Write in an original voice inspired by the persona description only.
+- Keep all interpretations psychological, symbolic, and grounded.
+
+"""
+
+
+def load_personas(spec):
+    """Personas from scripts/interpreters.v*.json, keyed by id."""
+    import glob
+    found = {}
+    here = os.path.dirname(os.path.abspath(__file__))
+    for f in sorted(glob.glob(os.path.join(here, "interpreters.v*.json"))):
+        for it in json.load(open(f)).get("items", []):
+            found[str(it.get("id"))] = it
+    if spec == "all":
+        return [found[k] for k in found if k != "default_interpreter"]
+    out = []
+    for k in [x.strip() for x in spec.split(",") if x.strip()]:
+        if k not in found:
+            sys.exit(f"unknown persona {k!r}; known: {', '.join(sorted(found))}")
+        out.append(found[k])
+    return out
+
+
+def build_prompt(dream, persona, position):
+    base = f"{CATEGORY_PROMPTS['dream']}\n\nDream:\n{dream}"
+    if not persona:
+        return base
+    overlay = INTERPRETER_TEMPLATE.format(
+        name=persona.get("name"),
+        alias=persona.get("alias") or persona.get("name"),
+        core_voice=persona.get("core_voice"),
+        interpretive_lens=persona.get("interpretive_lens"),
+        emotional_stance=persona.get("emotional_stance"),
+    )
+    if position == "first":
+        return "INTERPRETER PROFILE:\n---\n" + overlay + "\n\n" + base
+    return base + "\n\nINTERPRETER PROFILE:\n---\n" + overlay + "\n\n"  # as app.py does
+
 
 MARKERS = ["Analysis", "Summary", "Tone", "Type"]
 REFUSAL = re.compile(
@@ -79,6 +135,10 @@ def main():
     ap.add_argument("--file", help="text file, dreams separated by blank lines")
     ap.add_argument("--insights", action="store_true", help="also test insights JSON mode")
     ap.add_argument("--no-image-prompt", action="store_true")
+    ap.add_argument("--personas", help="comma-separated interpreter ids (or 'all') from "
+                    "scripts/interpreters.v*.json; applies the same overlay the app does")
+    ap.add_argument("--overlay-position", choices=["last", "first"], default="last",
+                    help="'last' matches app.py; 'first' is an experiment")
     args = ap.parse_args()
 
     dreams = args.dream or []
@@ -86,16 +146,19 @@ def main():
         dreams += [d.strip() for d in open(args.file).read().split("\n\n") if d.strip()]
     dreams = dreams or SAMPLES
     models = [m.strip() for m in args.models.split(",") if m.strip()]
+    personas = load_personas(args.personas) if args.personas else [None]
     client = OpenAI()
 
     for i, dream in enumerate(dreams, 1):
         header(f"DREAM {i}/{len(dreams)}: {dream[:100]}{'...' if len(dream) > 100 else ''}")
-        for model in models:
-            prompt = f"{CATEGORY_PROMPTS['dream']}\n\nDream:\n{dream}"
+        for persona in personas:
+          pname = persona["name"] if persona else "(no persona)"
+          for model in models:
+            prompt = build_prompt(dream, persona, args.overlay_position)
             try:
                 out, dt, u = chat(client, model, args.effort, prompt)
             except Exception as e:
-                print(f"\n--- {model}: ERROR {e}")
+                print(f"\n--- {model} / {pname}: ERROR {e}")
                 continue
             found = [m for m in MARKERS if re.search(rf"\*\*{m}:?\*\*", out)]
             flags = []
@@ -104,8 +167,8 @@ def main():
             missing = [m for m in MARKERS if m not in found]
             if missing and "REFUSAL" not in flags:
                 flags.append("missing markers: " + ", ".join(missing))
-            print(f"\n--- {model} | {dt:.1f}s | {u.prompt_tokens} in / {u.completion_tokens} out"
-                  f" | {'OK' if not flags else '; '.join(flags)}")
+            print(f"\n--- {model} / {pname} | {dt:.1f}s | {u.prompt_tokens} in / "
+                  f"{u.completion_tokens} out | {'OK' if not flags else '; '.join(flags)}")
             print(out)
 
             if not args.no_image_prompt:
