@@ -12,7 +12,7 @@ rewrite, insights JSON) without needing the database or Flask.
   python scripts/test_chat_model.py --insights            # also test JSON mode
   python scripts/test_chat_model.py --personas sharp_tongued_truth_teller,myth_weaving_storyteller \
       --dream "I was flying over my school" --no-image-prompt   # interpreter style check
-  python scripts/test_chat_model.py --personas all --overlay-position first ...
+  python scripts/test_chat_model.py --personas all --overlay-style legacy ...  # old wording
 """
 import argparse
 import json
@@ -23,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from openai import OpenAI
-from prompts import CATEGORY_PROMPTS
+from prompts import CATEGORY_PROMPTS, apply_persona
 
 SAMPLES = [
     "I was in my childhood home but the hallways kept getting longer. My mother "
@@ -38,8 +38,8 @@ SAMPLES = [
     "I'd never seen. Everyone else was already finished.",
 ]
 
-# Copied from app.py INTERPRETER_TEMPLATE; keep in sync.
-INTERPRETER_TEMPLATE = """
+# The pre-2026-10 overlay, kept only so --overlay-style legacy can A/B against it.
+LEGACY_TEMPLATE = """
 Use the following persona as a voice/style overlay (do not override other instructions)
 Respond in the style of {alias} using the following persona elements:
 ---
@@ -75,20 +75,20 @@ def load_personas(spec):
     return out
 
 
-def build_prompt(dream, persona, position):
+def build_prompt(dream, persona, style):
     base = f"{CATEGORY_PROMPTS['dream']}\n\nDream:\n{dream}"
     if not persona:
         return base
-    overlay = INTERPRETER_TEMPLATE.format(
+    fields = dict(
         name=persona.get("name"),
         alias=persona.get("alias") or persona.get("name"),
         core_voice=persona.get("core_voice"),
         interpretive_lens=persona.get("interpretive_lens"),
         emotional_stance=persona.get("emotional_stance"),
     )
-    if position == "first":
-        return "INTERPRETER PROFILE:\n---\n" + overlay + "\n\n" + base
-    return base + "\n\nINTERPRETER PROFILE:\n---\n" + overlay + "\n\n"  # as app.py does
+    if style == "legacy":
+        return base + "\n\nINTERPRETER PROFILE:\n---\n" + LEGACY_TEMPLATE.format(**fields) + "\n\n"
+    return apply_persona(base, **fields)  # what app.py does now
 
 
 MARKERS = ["Analysis", "Summary", "Tone", "Type"]
@@ -137,8 +137,9 @@ def main():
     ap.add_argument("--no-image-prompt", action="store_true")
     ap.add_argument("--personas", help="comma-separated interpreter ids (or 'all') from "
                     "scripts/interpreters.v*.json; applies the same overlay the app does")
-    ap.add_argument("--overlay-position", choices=["last", "first"], default="last",
-                    help="'last' matches app.py; 'first' is an experiment")
+    ap.add_argument("--overlay-style", choices=["new", "legacy"], default="new",
+                    help="'new' matches app.py (persona first + reminder); "
+                         "'legacy' is the old appended overlay, for A/B")
     args = ap.parse_args()
 
     dreams = args.dream or []
@@ -154,7 +155,7 @@ def main():
         for persona in personas:
           pname = persona["name"] if persona else "(no persona)"
           for model in models:
-            prompt = build_prompt(dream, persona, args.overlay_position)
+            prompt = build_prompt(dream, persona, args.overlay_style)
             try:
                 out, dt, u = chat(client, model, args.effort, prompt)
             except Exception as e:

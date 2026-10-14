@@ -320,3 +320,55 @@ ICON_PROMPTS = {
 }
 
 
+
+
+# ---------------------------------------------------------------------------
+# Interpreter persona (voice/style) handling
+# ---------------------------------------------------------------------------
+# The persona block goes FIRST and says it outranks generic tone guidance; a
+# short reminder repeats at the very end (recency). The base prompts' own
+# "clear, authentic tone with warmth..." sentence is swapped out when a persona
+# is active, otherwise it fights the persona and wins.
+_DEFAULT_VOICE_SENTENCE = (
+    "Respond in a clear, authentic tone with warmth and emotional realism "
+    "— not clinical or robotic."
+)
+
+PERSONA_BLOCK = """=== INTERPRETER PERSONA — HIGHEST PRIORITY FOR VOICE AND STYLE ===
+You are writing as "{alias}"{aka}. This persona decides HOW everything you write sounds, and it outranks any generic tone or style guidance elsewhere in this request.
+
+- Core voice: {core_voice}
+- Interpretive lens: {interpretive_lens}
+- Emotional stance: {emotional_stance}
+
+How to apply it:
+- Write the whole analysis in this voice from the very first sentence: word choice, rhythm, attitude, and the kinds of images and metaphors you reach for.
+- Let the lens decide what you notice and emphasize in the dream, not just how you phrase it.
+- A reader should be able to tell this persona apart from a neutral, generic dream analyst. Do not drift back to a default warm-therapist voice partway through.
+- The closing reflection should sound like this persona too.
+
+What the persona does NOT change:
+- The required output format (**Analysis:**, **Summary:**, **Tone:**, **Type:**) and the language rules.
+- Do NOT claim to be a real person; write an original voice inspired by the description only.
+- Keep interpretations psychological, symbolic, and grounded, with no mystical or supernatural claims.
+=== END PERSONA ===
+"""
+
+PERSONA_REMINDER = (
+    'Reminder: the persona above ("{alias}") sets the voice for the entire '
+    "response. Keep the required output format."
+)
+
+
+def apply_persona(prompt, *, name, alias, core_voice, interpretive_lens, emotional_stance):
+    """Wrap an already-built prompt with the interpreter persona."""
+    alias = alias or name
+    block = PERSONA_BLOCK.format(
+        aka=f" ({name})" if name and name != alias else "", alias=alias, core_voice=core_voice,
+        interpretive_lens=interpretive_lens, emotional_stance=emotional_stance,
+    )
+    prompt = prompt.replace(
+        _DEFAULT_VOICE_SENTENCE,
+        "Voice and tone come from the interpreter persona given with this request.",
+    )
+    return block + "\n" + prompt + "\n\n" + PERSONA_REMINDER.format(alias=alias) + "\n"

@@ -19,7 +19,7 @@ from langdetect import detect
 from openai import OpenAI
 from PIL import Image
 from PIL import ImageFilter
-from prompts import CATEGORY_PROMPTS, TONE_TO_STYLE
+from prompts import CATEGORY_PROMPTS, TONE_TO_STYLE, apply_persona
 import apple_notifications
 from appstoreserverlibrary.signed_data_verifier import VerificationException as AppleVerificationException
 import moderation
@@ -2983,36 +2983,7 @@ def pretty_from_slug(slug: str) -> str:
 # for interpreter addition
 DEFAULT_INTERPRETER_ID = "26"
 
-INTERPRETER_TEMPLATE = """
-Use the following persona as a voice/style overlay (do not override other instructions)
-Respond in the style of {alias} using the following persona elements:
----
-- Alias: {alias}
-- Persona Name: {name}
-- Core Voice: {core_voice}
-- Interpretive Lens: {interpretive_lens}
-- Emotional Stance: {emotional_stance}
-
-Hard rules:
-- Do NOT claim to be a real person.
-- Write in an original voice inspired by the persona description only.
-- Keep all interpretations psychological, symbolic, and grounded.
-
-"""
-
-# INTERPRETER_TEMPLATE = """
-# Interpret the dream using the following persona style:
-# - Persona Name: {name}
-# - Core Voice: {core_voice}
-# - Interpretive Lens: {interpretive_lens}
-# - Emotional Stance: {emotional_stance}
-
-# Hard rules:
-# - Do NOT claim to be a real person.
-# - Write in an original voice inspired by the persona description only.
-# - Keep all interpretations psychological, symbolic, and grounded.
-
-# """
+# Persona wording lives in prompts.py (apply_persona).
 
 def get_interpreter_for_user(user_id: int, interpreter_id):
     # interpreter_id may be int, str, None
@@ -3110,9 +3081,9 @@ def chat():
         getattr(interp, "id", None) if interp else "none (no overlay)", CHAT_MODEL,
     )
 
-    overlay = ""
+    overlay = None
     if interp:
-        overlay = INTERPRETER_TEMPLATE.format(
+        overlay = dict(
             name=interp.name,
             alias=interp.alias,
             core_voice=interp.core_voice,
@@ -3174,9 +3145,7 @@ def chat():
         prompt = _build_user_payload(dream_prompt, current_user.id, message)
         
         if overlay:
-            # prompt = overlay + "\n\n" + prompt
-            prompt += "\n\nINTERPRETER PROFILE:\n---\n" + overlay
-            prompt += "\n\n" 
+            prompt = apply_persona(prompt, **overlay)
             
         # logger.debug(f"Sending {q} prompt to OpenAI: {prompt}")
         # logger.debug(f"Dream Analysis Prompt: {prompt}")
@@ -3387,9 +3356,9 @@ def discuss_dream(dream_id: int):
     interpreter_id = data.get("interpreter_id")
     interp = get_interpreter_for_user(current_user.id, interpreter_id)
 
-    overlay = ""
+    overlay = None
     if interp:
-        overlay = INTERPRETER_TEMPLATE.format(
+        overlay = dict(
             name=interp.name,
             alias=interp.alias,
             core_voice=interp.core_voice,
@@ -3427,8 +3396,7 @@ def discuss_dream(dream_id: int):
     full_prompt = system_msg + "\n\n" + prompt
 
     if overlay:
-        # full_prompt = overlay + "\n\n" + full_prompt
-        full_prompt += "\n\nINTERPRETER PROFILE:\n---\n" + overlay
+        full_prompt = apply_persona(full_prompt, **overlay)
     full_prompt += "\n\n" 
 
     try:
