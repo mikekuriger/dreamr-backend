@@ -16,6 +16,7 @@ Run via cron, e.g.:
   0 7 * * *  /home/mk7193/dreamr/scripts/check_openai_health.py >> /var/log/dreamr/openai_health.log 2>&1
 """
 
+import os
 import sys
 from pathlib import Path
 
@@ -30,7 +31,7 @@ from datetime import datetime, timezone
 from flask_mail import Message
 from openai import OpenAI
 
-from app import app, mail, _get_admin_emails
+from app import app, mail, _get_admin_emails, chat_model_kwargs
 
 LOG = logging.getLogger("check_openai_health")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -54,10 +55,11 @@ def send_alert(body: str) -> None:
 def main() -> int:
     client = OpenAI()
     try:
+        # Same model/effort the app uses, so this catches a bad CHAT_MODEL too.
         client.chat.completions.create(
-            model="gpt-4o-mini",
+            **chat_model_kwargs(),
             messages=[{"role": "user", "content": "ping"}],
-            max_tokens=1,
+            max_completion_tokens=16,
         )
         LOG.info("OpenAI API check OK.")
         return 0

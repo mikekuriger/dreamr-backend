@@ -79,6 +79,34 @@ if os.path.exists(cfg_path):
 # env overrides (Flask 3)
 app.config.from_prefixed_env(prefix="DREAMR")
 
+# Text model for interpretation, discussion, image-prompt rewriting and insights.
+# gpt-4o retires 2027-01-14. Set CHAT_MODEL = "gpt-6-luna" in config.py, or
+# override with the DREAMR_CHAT_MODEL env var (env wins over config.py).
+CHAT_MODEL = app.config.get("CHAT_MODEL") or "gpt-4o"
+# GPT-6 models reason by default. Only Luna and (GPT-6) Sol accept "none";
+# Astra and GPT-6.1 Sol reject it and need "low" or higher.
+_REASONING_NONE_MODELS = ("gpt-6-luna", "gpt-6-sol")
+
+
+def _default_reasoning_effort(model):
+    if not model.startswith("gpt-6"):
+        return ""  # older models reject the param entirely
+    return "none" if model.startswith(_REASONING_NONE_MODELS) else "low"
+
+
+CHAT_REASONING_EFFORT = app.config.get("CHAT_REASONING_EFFORT") or _default_reasoning_effort(CHAT_MODEL)
+if CHAT_REASONING_EFFORT == "none" and CHAT_MODEL.startswith("gpt-6") \
+        and not CHAT_MODEL.startswith(_REASONING_NONE_MODELS):
+    CHAT_REASONING_EFFORT = "low"  # guard: this model doesn't support "none"
+
+
+def chat_model_kwargs():
+    """model (+ reasoning_effort when applicable) kwargs for chat.completions."""
+    kw = {"model": CHAT_MODEL}
+    if CHAT_REASONING_EFFORT:
+        kw["reasoning_effort"] = CHAT_REASONING_EFFORT
+    return kw
+
 CORS(app, supports_credentials=True,origins=["https://dreamr.zentha.me", "https://dreamr-us-west-01.zentha.me", "http://localhost:5173"])
 
 db = SQLAlchemy(app)
@@ -2607,7 +2635,7 @@ def call_openai_with_retry(prompt, retries=3, delay=2):
     for attempt in range(retries):
         try:
             response = openai.chat.completions.create(
-                model="gpt-4o",
+                **chat_model_kwargs(),
                 messages=[{"role": "user", "content": prompt}]
             )
             return response
@@ -2646,7 +2674,7 @@ def convert_dream_to_image_prompt(message, tone=None, quality="high", image_styl
         full_prompt += f"\n\nDreamer: {user_intro}"
     full_prompt += f"\n\nDream: {message}"
     response = client.chat.completions.create(
-        model="gpt-4o",
+        **chat_model_kwargs(),
         messages=[{"role": "user", "content": full_prompt}]
     )
     return response.choices[0].message.content.strip()
@@ -3025,7 +3053,7 @@ def get_interpreter_for_user(user_id: int, interpreter_id):
 
 # A handful of real dreams ended up with the model's own refusal sentence
 # ("I'm sorry, but I can't assist with that request.") stored and shown as
-# if it were the actual analysis — gpt-4o occasionally refuses outright on
+# if it were the actual analysis — the chat model occasionally refuses outright on
 # disturbing/graphic dream content (its own guardrail, separate from this
 # app's moderation.check() which screens output *content*, not refusals).
 # When that happens there are no Analysis/Summary/Tone/Type markers at all,
@@ -5846,7 +5874,7 @@ MIN_DAYS_BETWEEN_AUTO_INSIGHTS = 7
 MIN_NEW_DREAMS_FOR_REGEN = 3
 MAX_DREAMS_IN_DIGEST = 50
 INSIGHTS_PROMPT_VERSION = 1
-INSIGHTS_MODEL = "gpt-4o"
+INSIGHTS_MODEL = CHAT_MODEL
 
 
 def _truncate(text, limit):
@@ -6004,7 +6032,7 @@ def generate_deep_insights_for_user(user_id, *, force=False):
 
     try:
         response = openai.chat.completions.create(
-            model=INSIGHTS_MODEL,
+            **chat_model_kwargs(),
             response_format={"type": "json_object"},
             messages=[
                 {"role": "system", "content": system_prompt},

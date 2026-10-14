@@ -152,7 +152,7 @@ def main() -> int:
     ap.add_argument("--outdir", default="image_samples")
     ap.add_argument("--prefix", default="sample")
     ap.add_argument("--size", default="1024x1024")
-    ap.add_argument("--prompt-model", default="gpt-4o", help="Text model used to generate the image prompt.")
+    ap.add_argument("--prompt-model", default=os.getenv("DREAMR_CHAT_MODEL", "gpt-4o"), help="Text model used to generate the image prompt.")
     ap.add_argument("--image-model", default="gpt-image-1.5", help="Image model.")
     ap.add_argument("--user-intro", default=None, help='Optional dreamer context, e.g. "I\'m a 34-year-old woman, based in Los Angeles (America/Los_Angeles)."')
     ap.add_argument("--style", default=None, help="Run only this one style instead of all styles in IMG_STYLE. Matches by exact text or by its slugified form (e.g. 'dark-fairytale').")
