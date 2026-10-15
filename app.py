@@ -308,6 +308,7 @@ class User(db.Model, UserMixin):
     first_name = db.Column(db.String(50), nullable=True)
     birthdate = db.Column(db.Date, nullable=True)
     gender = db.Column(db.String(20), nullable=True)  # e.g., "male", "female", prefer not to say"
+    appearance = db.Column(db.String(300), nullable=True)  # self-description, used only for image prompts
     signup_date = db.Column(db.DateTime, default=db.func.now())
     timezone = db.Column(db.String(50), nullable=True)  # e.g., "America/Los_Angeles"
     language = db.Column(db.String(10), nullable=True, default='en')
@@ -1663,6 +1664,7 @@ def profile():
             'first_name': user.first_name,
             'birthdate': user.birthdate.isoformat() if user.birthdate else '',
             'gender': user.gender,
+            'appearance': user.appearance or '',
             'timezone': user.timezone,
             'avatar_url': f'/static/avatars/{user.avatar_filename}' if user.avatar_filename else '',
             'enable_audio': user.enable_audio
@@ -1683,6 +1685,17 @@ def profile():
             return jsonify({'error': 'Invalid birthdate format'}), 400
     if 'gender' in data:
         user.gender = data['gender']
+    if 'appearance' in data:
+        # Free text that ends up inside image prompts: keep it short, single
+        # line, and run it through the same moderation gate as dream input.
+        appearance = " ".join((data['appearance'] or '').split())[:300]
+        if appearance:
+            _mod = moderation.check(appearance, label="profile_appearance")
+            if _mod.flagged:
+                _log_moderation_event(user.id, "profile_appearance", appearance, _mod)
+                return jsonify({'error': 'content_policy',
+                                'message': "That description couldn't be saved. Please try different wording."}), 400
+        user.appearance = appearance or None
     if 'timezone' in data:
         user.timezone = data['timezone']
 
@@ -2689,7 +2702,7 @@ def _age_years(birthdate: date | None, asof: date | None = None) -> int | None:
     return y - 1 if (asof.month, asof.day) < (birthdate.month, birthdate.day) else y
 
 
-def intro_line_for_prompt(user, *, include_gender: bool = True, include_timezone: bool = False) -> str | None:
+def intro_line_for_prompt(user, *, include_gender: bool = True, include_timezone: bool = False, include_appearance: bool = False) -> str | None:
     """
     Build something like:
       "My name is Mike. I'm a 46-year-old male, based in Los Angeles (America/Los_Angeles)."
@@ -2718,6 +2731,10 @@ def intro_line_for_prompt(user, *, include_gender: bool = True, include_timezone
     if include_timezone and user.timezone:
         city = user.timezone.split("/")[-1].replace("_", " ")
         bits.append(f"Based in {city} ({user.timezone}).")
+
+    # Self-described look; only meaningful for image generation.
+    if include_appearance and getattr(user, "appearance", None):
+        bits.append(f"My appearance: {user.appearance.strip()}.")
 
     return " ".join(bits) or None
 
@@ -3647,7 +3664,7 @@ def generate_dream_image():
     message = dream.text
     tone = dream.tone
     image_style_slug = (data.get("image_style") or "").strip() or None
-    user_intro = intro_line_for_prompt(current_user, include_gender=True, include_timezone=True)
+    user_intro = intro_line_for_prompt(current_user, include_gender=True, include_timezone=True, include_appearance=True)
 
     try:
         logger.info(f"Converting dream to {q} quality image prompt...")
