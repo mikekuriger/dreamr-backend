@@ -2704,8 +2704,14 @@ def intro_line_for_prompt(user, *, include_gender: bool = True, include_timezone
     who = []
     if age is not None:
         who.append(f"{age}-year-old")
-    if include_gender and user.gender:
-        who.append(user.gender.strip().lower())
+    if include_gender and user.gender and user.gender.strip():
+        g = user.gender.strip().lower()
+        if g in ("male", "female"):
+            who.append(g)
+        else:
+            # "other" / "prefer not to say" etc. — don't feed the raw string
+            # into the prompt; ask for a gender non-specific depiction.
+            who.append("gender-neutral person")
     if who:
         bits.append("I'm a " + " ".join(who) + ".")
 
