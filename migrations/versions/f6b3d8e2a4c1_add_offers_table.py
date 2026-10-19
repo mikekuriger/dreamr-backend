@@ -1,4 +1,4 @@
-"""add trial_offers table
+"""add offers table (trial-ending offers and general promos)
 
 Revision ID: f6b3d8e2a4c1
 Revises: e5a2c7d9b1f3
@@ -17,8 +17,9 @@ depends_on = None
 
 def upgrade():
     op.create_table(
-        'trial_offers',
+        'offers',
         sa.Column('id', sa.Integer(), primary_key=True),
+        sa.Column('kind', sa.String(length=20), nullable=False, server_default='trial'),
         sa.Column('name', sa.String(length=100), nullable=False),
         sa.Column('is_enabled', sa.Boolean(), nullable=False, server_default=sa.text('0')),
         sa.Column('headline', sa.String(length=120), nullable=False),
@@ -28,6 +29,10 @@ def upgrade():
         sa.Column('offer_price_usd', sa.Numeric(8, 2), nullable=True),
         sa.Column('price_period_label', sa.String(length=40), nullable=True),
         sa.Column('show_hours_before_end', sa.Integer(), nullable=False, server_default='48'),
+        sa.Column('audience', sa.String(length=20), nullable=False, server_default='free'),
+        sa.Column('repeat_days', sa.Integer(), nullable=True),
+        sa.Column('cta_label', sa.String(length=40), nullable=True),
+        sa.Column('cta_url', sa.String(length=500), nullable=True),
         sa.Column('apple_product_id', sa.String(length=128), nullable=True),
         sa.Column('apple_offer_id', sa.String(length=128), nullable=True),
         sa.Column('google_product_id', sa.String(length=128), nullable=True),
@@ -37,7 +42,9 @@ def upgrade():
         sa.Column('created_at', sa.DateTime(), nullable=False, server_default=sa.func.now()),
         sa.Column('updated_at', sa.DateTime(), nullable=False, server_default=sa.func.now()),
     )
+    op.create_index('ix_offers_kind_enabled', 'offers', ['kind', 'is_enabled'])
 
 
 def downgrade():
-    op.drop_table('trial_offers')
+    op.drop_index('ix_offers_kind_enabled', table_name='offers')
+    op.drop_table('offers')
