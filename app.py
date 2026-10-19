@@ -2,6 +2,7 @@
 from authlib.integrations.flask_client import OAuth # for google auth
 from datetime import datetime, date, timezone, timedelta
 from dateutil.relativedelta import relativedelta
+from decimal import Decimal
 from enum import Enum
 from flask_cors import CORS
 from flask import abort, Blueprint, current_app, Flask, jsonify, redirect, render_template, render_template_string, request, session, url_for
@@ -650,6 +651,66 @@ class CreditPack(db.Model):
     product_id  = db.Column(db.String(128), nullable=True)     # App Store / Play Store product ID
     sort_order  = db.Column(db.Integer, nullable=False, default=0)
     is_enabled  = db.Column(db.Boolean, nullable=False, default=True)
+
+class TrialOffer(db.Model):
+    """Upgrade offer shown in the app near the end of the free Pro trial.
+
+    Managed at /admin/offers. The app fetches the live one from
+    /api/offers/trial, which only returns it to users still in their trial,
+    so the "subscribe before your trial ends" deadline is enforced here.
+    Prices are display copy; the store product/offer IDs decide what's
+    actually charged, so keep them in sync with App Store Connect / Play.
+    """
+    __tablename__ = "trial_offers"
+
+    id                    = db.Column(db.Integer, primary_key=True)
+    name                  = db.Column(db.String(100), nullable=False)   # internal label
+    is_enabled            = db.Column(db.Boolean, nullable=False, default=False)
+    headline              = db.Column(db.String(120), nullable=False)   # e.g. "50% off your first year"
+    body                  = db.Column(db.String(500), nullable=True)
+    plan_id               = db.Column(db.String(50), nullable=True)     # subscription_plans.id it discounts
+    original_price_usd    = db.Column(db.Numeric(8, 2), nullable=True)
+    offer_price_usd       = db.Column(db.Numeric(8, 2), nullable=True)
+    price_period_label    = db.Column(db.String(40), nullable=True)     # e.g. "first year"
+    show_hours_before_end = db.Column(db.Integer, nullable=False, default=48)
+    apple_product_id      = db.Column(db.String(128), nullable=True)
+    apple_offer_id        = db.Column(db.String(128), nullable=True)    # promotional offer id, if used
+    google_product_id     = db.Column(db.String(128), nullable=True)
+    google_offer_id       = db.Column(db.String(128), nullable=True)
+    starts_at             = db.Column(db.DateTime, nullable=True)       # optional campaign window (UTC)
+    ends_at               = db.Column(db.DateTime, nullable=True)
+    created_at            = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    updated_at            = db.Column(db.DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    @staticmethod
+    def current():
+        """The live offer: newest enabled one inside its campaign window."""
+        now = datetime.utcnow()
+        return (TrialOffer.query
+                .filter(TrialOffer.is_enabled.is_(True))
+                .filter(db.or_(TrialOffer.starts_at.is_(None), TrialOffer.starts_at <= now))
+                .filter(db.or_(TrialOffer.ends_at.is_(None), TrialOffer.ends_at > now))
+                .order_by(TrialOffer.id.desc())
+                .first())
+
+    def to_api(self):
+        def money(v):
+            return float(v) if v is not None else None
+        return {
+            'id': self.id,
+            'headline': self.headline,
+            'body': self.body,
+            'plan_id': self.plan_id,
+            'original_price_usd': money(self.original_price_usd),
+            'offer_price_usd': money(self.offer_price_usd),
+            'price_period_label': self.price_period_label,
+            'show_hours_before_end': self.show_hours_before_end,
+            'apple_product_id': self.apple_product_id,
+            'apple_offer_id': self.apple_offer_id,
+            'google_product_id': self.google_product_id,
+            'google_offer_id': self.google_offer_id,
+        }
+
 
 def _assign_trial(user):
     """Assign a 5-day Pro trial to a newly created user. No-ops if trial plan missing or user already has a subscription."""
@@ -4232,6 +4293,44 @@ def get_subscription_plans():
         logger.error(f"Error fetching subscription plans: {e}", exc_info=True)
         return jsonify({"error": "Failed to fetch subscription plans"}), 500
 
+@app.route("/api/offers/trial", methods=["GET"])
+@login_required
+def get_trial_offer():
+    """The live trial-ending offer, only for users still inside their free
+    trial (so the deadline is real). Admins can pass ?preview=1 to see the
+    current offer regardless, with a pretend trial ending in 47 hours.
+
+    Response: {"offer": {...} | null, "trial_ends_at": iso8601 | null}
+    """
+    try:
+        now = datetime.utcnow()
+        offer = TrialOffer.current()
+
+        if request.args.get("preview") == "1" and is_admin_user():
+            ends = now + timedelta(hours=47)
+            return jsonify({
+                "offer": offer.to_api() if offer else None,
+                "trial_ends_at": ends.isoformat() + "Z",
+            })
+
+        trial = (UserSubscription.query
+                 .filter(UserSubscription.user_id == current_user.id,
+                         UserSubscription.status == 'trial',
+                         UserSubscription.end_date > now)
+                 .order_by(UserSubscription.end_date.desc())
+                 .first())
+        if not trial:
+            return jsonify({"offer": None, "trial_ends_at": None})
+
+        return jsonify({
+            "offer": offer.to_api() if offer else None,
+            "trial_ends_at": trial.end_date.isoformat() + "Z",
+        })
+    except Exception as e:
+        logger.error(f"Error fetching trial offer: {e}", exc_info=True)
+        return jsonify({"error": "Failed to fetch offer"}), 500
+
+
 @app.route("/api/subscription/purchase", methods=["POST"])
 @login_required
 def purchase_subscription():
@@ -4583,6 +4682,7 @@ ADMIN_SHELL = """<!doctype html><meta charset="utf-8">
       <a href="/admin/">Dashboard</a>
       <a href="/admin/users">Users</a>
       <a href="/admin/credit-packs">Credit Packs</a>
+      <a href="/admin/offers">Offers</a>
       <a href="/admin/moderation">Moderation</a>
       <a href="/admin/interpreters">Interpreters</a>
       <a href="/admin/insights">Insights</a>
@@ -4700,6 +4800,190 @@ def admin_toggle_credit_pack(pack_id: str):
     pack.is_enabled = not pack.is_enabled
     db.session.commit()
     return redirect("/admin/credit-packs")
+
+
+# ----- Trial offers admin -----
+_OFFER_TEXT_FIELDS = ("name", "headline", "body", "plan_id", "price_period_label",
+                      "apple_product_id", "apple_offer_id",
+                      "google_product_id", "google_offer_id")
+
+
+def _offer_from_form(o: "TrialOffer", form) -> str | None:
+    """Copy form fields onto an offer. Returns an error message or None."""
+    for f in _OFFER_TEXT_FIELDS:
+        setattr(o, f, (form.get(f) or "").strip() or None)
+    if not o.name or not o.headline:
+        return "Name and headline are required."
+    try:
+        for f in ("original_price_usd", "offer_price_usd"):
+            v = (form.get(f) or "").strip()
+            setattr(o, f, Decimal(v) if v else None)
+        o.show_hours_before_end = int(form.get("show_hours_before_end") or 48)
+        for f in ("starts_at", "ends_at"):
+            v = (form.get(f) or "").strip()
+            setattr(o, f, datetime.fromisoformat(v) if v else None)
+    except (ValueError, ArithmeticError):
+        return "Check the prices, hours, and dates."
+    o.is_enabled = form.get("is_enabled") == "on"
+    return None
+
+
+_OFFER_FORM = """
+<h2>{{ 'Edit offer #' ~ o.id if o.id else 'New offer' }}</h2>
+{% if error %}<div class="msg error">{{ error }}</div>{% endif %}
+<form method="post" action="{{ action }}">
+  <h3>What users see</h3>
+  <div class="grid">
+    <label>Headline *</label>
+    <input type="text" name="headline" maxlength="120" value="{{ o.headline or '' }}" placeholder="50% off your first year">
+    <label>Body</label>
+    <textarea name="body" maxlength="500" rows="3" style="width:100%;padding:8px;font-family:inherit"
+      placeholder="Subscribe before your trial ends and keep everything for half price.">{{ o.body or '' }}</textarea>
+    <label>Original price (USD)</label>
+    <input type="number" step="0.01" name="original_price_usd" value="{{ o.original_price_usd if o.original_price_usd is not none else '' }}" placeholder="49.99">
+    <label>Offer price (USD)</label>
+    <input type="number" step="0.01" name="offer_price_usd" value="{{ o.offer_price_usd if o.offer_price_usd is not none else '' }}" placeholder="24.99">
+    <label>Price period label</label>
+    <input type="text" name="price_period_label" maxlength="40" value="{{ o.price_period_label or '' }}" placeholder="first year">
+  </div>
+
+  <h3>When it shows</h3>
+  <div class="grid">
+    <label>Show when trial has ≤ this many hours left</label>
+    <input type="number" name="show_hours_before_end" min="1" value="{{ o.show_hours_before_end or 48 }}">
+    <label>Campaign starts (UTC, optional)</label>
+    <input type="datetime-local" name="starts_at" value="{{ o.starts_at.strftime('%Y-%m-%dT%H:%M') if o.starts_at else '' }}">
+    <label>Campaign ends (UTC, optional)</label>
+    <input type="datetime-local" name="ends_at" value="{{ o.ends_at.strftime('%Y-%m-%dT%H:%M') if o.ends_at else '' }}">
+    <label>Enabled</label>
+    <input type="checkbox" name="is_enabled" {{ 'checked' if o.is_enabled else '' }} style="justify-self:start">
+  </div>
+
+  <h3>Store wiring (what's actually charged)</h3>
+  <div class="grid">
+    <label>Plan it discounts</label>
+    <select name="plan_id">
+      <option value="">—</option>
+      {% for p in plans %}
+      <option value="{{ p.id }}" {{ 'selected' if o.plan_id == p.id else '' }}>{{ p.id }} ({{ p.period }}, ${{ '%.2f'|format(p.price) }})</option>
+      {% endfor %}
+    </select>
+    <label>Apple product ID</label>
+    <input type="text" name="apple_product_id" value="{{ o.apple_product_id or '' }}" placeholder="dreamr_pro_yearly_intro">
+    <label>Apple promotional offer ID</label>
+    <input type="text" name="apple_offer_id" value="{{ o.apple_offer_id or '' }}" placeholder="(only if using a promotional offer)">
+    <label>Google product ID</label>
+    <input type="text" name="google_product_id" value="{{ o.google_product_id or '' }}" placeholder="dreamr_pro_yearly">
+    <label>Google offer ID</label>
+    <input type="text" name="google_offer_id" value="{{ o.google_offer_id or '' }}" placeholder="trial-50-off">
+  </div>
+
+  <h3>Internal</h3>
+  <div class="grid">
+    <label>Name *</label>
+    <input type="text" name="name" maxlength="100" value="{{ o.name or '' }}" placeholder="Fall 2026 – 50% off yearly">
+  </div>
+  <p style="margin-top:16px"><button type="submit">Save</button> <a href="/admin/offers" style="margin-left:12px">Cancel</a></p>
+</form>
+"""
+
+
+@app.get("/admin/offers")
+@admin_required
+def admin_offers():
+    offers = TrialOffer.query.order_by(TrialOffer.id.desc()).all()
+    live = TrialOffer.current()
+    BODY = """
+    <h2>Trial Offers</h2>
+    <p style="color:#6c757d">Shown in the app during the last hours of the free Pro trial (users still in their trial only).
+    The <b>newest enabled</b> offer inside its campaign window is live. Prices here are display text — the store
+    product/offer IDs decide what's charged, so keep them in sync with App Store Connect and Google Play.</p>
+    <p><a href="/admin/offers/new"><button type="button">+ New offer</button></a></p>
+    <table>
+      <tr><th style="width:50px">ID</th><th>Name</th><th>Headline</th><th style="width:150px">Price</th>
+          <th style="width:90px">Shows at</th><th>Window (UTC)</th><th style="width:90px">Status</th><th style="width:230px"></th></tr>
+      {% for o in offers %}
+      <tr>
+        <td>{{ o.id }}</td>
+        <td>{{ o.name }}</td>
+        <td class="text-cell">{{ o.headline }}</td>
+        <td>{% if o.offer_price_usd is not none %}<s>${{ o.original_price_usd }}</s> ${{ o.offer_price_usd }}<br><small>{{ o.price_period_label or '' }}</small>{% else %}—{% endif %}</td>
+        <td>≤ {{ o.show_hours_before_end }}h left</td>
+        <td><small>{{ o.starts_at or 'any' }} → {{ o.ends_at or 'open' }}</small></td>
+        <td>
+          {% if live and live.id == o.id %}<span class="status-badge status-active">LIVE</span>
+          {% elif o.is_enabled %}<span class="status-badge status-grace_period">enabled</span>
+          {% else %}<span class="status-badge status-expired">off</span>{% endif %}
+        </td>
+        <td>
+          <a href="/admin/offers/{{ o.id }}/edit">Edit</a>
+          <form method="post" action="/admin/offers/{{ o.id }}/toggle" class="inline" style="margin-left:8px">
+            <button type="submit">{{ 'Disable' if o.is_enabled else 'Enable' }}</button>
+          </form>
+          <form method="post" action="/admin/offers/{{ o.id }}/delete" class="inline"
+                onsubmit="return confirm('Delete offer {{ o.id }}?')">
+            <button type="submit" style="background:#dc3545">Delete</button>
+          </form>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" style="color:#6c757d">No offers yet.</td></tr>
+      {% endfor %}
+    </table>
+    """
+    return _render_admin(BODY, "Offers", offers=offers, live=live)
+
+
+def _offer_plans():
+    return SubscriptionPlan.query.order_by(SubscriptionPlan.period, SubscriptionPlan.price).all()
+
+
+@app.route("/admin/offers/new", methods=["GET", "POST"])
+@admin_required
+def admin_offer_new():
+    o = TrialOffer(show_hours_before_end=48, is_enabled=False)
+    error = None
+    if request.method == "POST":
+        error = _offer_from_form(o, request.form)
+        if not error:
+            db.session.add(o)
+            db.session.commit()
+            return redirect("/admin/offers")
+    return _render_admin(_OFFER_FORM, "New offer", o=o, error=error,
+                         plans=_offer_plans(), action="/admin/offers/new")
+
+
+@app.route("/admin/offers/<int:offer_id>/edit", methods=["GET", "POST"])
+@admin_required
+def admin_offer_edit(offer_id: int):
+    o = TrialOffer.query.get_or_404(offer_id)
+    error = None
+    if request.method == "POST":
+        error = _offer_from_form(o, request.form)
+        if not error:
+            db.session.commit()
+            return redirect("/admin/offers")
+        db.session.rollback()
+    return _render_admin(_OFFER_FORM, f"Edit offer {offer_id}", o=o, error=error,
+                         plans=_offer_plans(), action=f"/admin/offers/{offer_id}/edit")
+
+
+@app.post("/admin/offers/<int:offer_id>/toggle")
+@admin_required
+def admin_offer_toggle(offer_id: int):
+    o = TrialOffer.query.get_or_404(offer_id)
+    o.is_enabled = not o.is_enabled
+    db.session.commit()
+    return redirect("/admin/offers")
+
+
+@app.post("/admin/offers/<int:offer_id>/delete")
+@admin_required
+def admin_offer_delete(offer_id: int):
+    o = TrialOffer.query.get_or_404(offer_id)
+    db.session.delete(o)
+    db.session.commit()
+    return redirect("/admin/offers")
 
 
 @app.get("/admin/moderation")
