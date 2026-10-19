@@ -659,7 +659,7 @@ class Offer(db.Model):
       fetches it from /api/offers/trial, which only returns it to users still
       in their trial, so the "subscribe before your trial ends" deadline is
       enforced here.
-    - "promo": general pop-up shown to an audience (all/free/trial/pro) while
+    - "promo": general pop-up for non-subscribers (free + trial, or trial only) while
       enabled and inside its window; once per device, or again every
       repeat_days. Fetched from /api/offers/promos.
 
@@ -670,7 +670,7 @@ class Offer(db.Model):
     __table_args__ = (db.Index('ix_offers_kind_enabled', 'kind', 'is_enabled'),)
 
     KINDS = ("trial", "promo")
-    AUDIENCES = ("all", "free", "trial", "pro")   # free = anyone not paying (incl. trial)
+    AUDIENCES = ("free", "trial")   # free = anyone not paying (incl. trial); never paying subscribers
 
     id                    = db.Column(db.Integer, primary_key=True)
     kind                  = db.Column(db.String(20), nullable=False, default="trial")
@@ -4375,9 +4375,10 @@ def _user_offer_segment(user_id) -> str:
 @app.route("/api/offers/promos", methods=["GET"])
 @login_required
 def get_promo_offers():
-    """Live promos for this user's audience, newest first. The app decides
-    which one to pop up based on what this device has already seen.
-    Admins can pass ?preview=1 to get every live promo regardless of audience.
+    """Live promos for this user's audience, newest first. Never returned to
+    paying subscribers. The app decides which one to pop up based on what
+    this device has already seen. Admins can pass ?preview=1 to get every
+    live promo regardless of audience (testing).
 
     Response: {"promos": [ {...offer...}, ... ]}
     """
@@ -4385,13 +4386,11 @@ def get_promo_offers():
         promos = Offer.live_promos()
         if not (request.args.get("preview") == "1" and is_admin_user()):
             segment = _user_offer_segment(current_user.id)
-            matches = {
-                'all': True,
-                'free': segment in ('free', 'trial'),
-                'trial': segment == 'trial',
-                'pro': segment == 'pro',
-            }
-            promos = [p for p in promos if matches.get(p.audience, False)]
+            if segment == 'pro':
+                promos = []
+            else:
+                promos = [p for p in promos
+                          if p.audience == 'free' or (p.audience == 'trial' and segment == 'trial')]
         return jsonify({"promos": [p.to_api() for p in promos]})
     except Exception as e:
         logger.error(f"Error fetching promo offers: {e}", exc_info=True)
@@ -4908,7 +4907,7 @@ _OFFER_FORM = """
 {% set promo = o.kind == 'promo' %}
 <h2>{{ ('Edit ' if o.id else 'New ') ~ ('promotion' if promo else 'trial offer') }}{{ ' #' ~ o.id if o.id else '' }}</h2>
 <p style="color:#6c757d">
-  {% if promo %}A pop-up shown when the app opens, to the audience you pick, while enabled and inside its window.
+  {% if promo %}A pop-up shown when the app opens, to the audience you pick (never to paying subscribers), while enabled and inside its window.
   Each device sees it once, or again every N days if you set that.
   {% else %}Shown once near the end of the free Pro trial, only to users still in their trial.{% endif %}
 </p>
@@ -4941,7 +4940,7 @@ _OFFER_FORM = """
     {% if promo %}
     <label>Who sees it</label>
     <select name="audience">
-      {% for v, label in [('free','Free + trial users (not paying)'), ('all','Everyone'), ('trial','Trial users only'), ('pro','Pro subscribers only')] %}
+      {% for v, label in [('free','Free + trial users'), ('trial','Trial users only')] %}
       <option value="{{ v }}" {{ 'selected' if o.audience == v else '' }}>{{ label }}</option>
       {% endfor %}
     </select>
@@ -4988,7 +4987,7 @@ _OFFER_FORM = """
 </form>
 """
 
-_OFFER_AUDIENCE_LABELS = {'all': 'Everyone', 'free': 'Free + trial', 'trial': 'Trial only', 'pro': 'Pro only'}
+_OFFER_AUDIENCE_LABELS = {'free': 'Free + trial', 'trial': 'Trial only'}
 
 
 @app.get("/admin/offers")
@@ -5038,7 +5037,7 @@ def admin_offers():
     </table>
 
     <h2>Promotions</h2>
-    <p style="color:#6c757d">Pop-ups shown when the app opens, to the audience you pick, while enabled and inside
+    <p style="color:#6c757d">Pop-ups shown when the app opens, to the audience you pick (never to paying subscribers), while enabled and inside
     their window. Each device sees a promo once, or again every N days if set. If several are live, the newest
     one the device hasn't seen yet is shown — at most one pop-up per app open.</p>
     <p><a href="/admin/offers/new?kind=promo"><button type="button">+ New promotion</button></a></p>
