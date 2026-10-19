@@ -667,6 +667,7 @@ class Offer(db.Model):
     actually charged, so keep them in sync with App Store Connect / Play.
     """
     __tablename__ = "offers"
+    __table_args__ = (db.Index('ix_offers_kind_enabled', 'kind', 'is_enabled'),)
 
     KINDS = ("trial", "promo")
     AUDIENCES = ("all", "free", "trial", "pro")   # free = anyone not paying (incl. trial)
