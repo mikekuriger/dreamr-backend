@@ -1920,7 +1920,7 @@ def api_google_login():
             is_new_user = False
 
         # Log them in (whether new, existing, or reactivated)
-        login_user(user)
+        login_user(user, remember=True, duration=timedelta(days=90))
         return jsonify({"success": True, "trial_assigned": is_new_user})
 
     except Exception as e:
@@ -2006,7 +2006,7 @@ def api_facebook_login():
                 db.session.commit()
             is_new_user = False
 
-        login_user(user)
+        login_user(user, remember=True, duration=timedelta(days=90))
         return jsonify({"success": True, "user": {"id": user.id}, "trial_assigned": is_new_user})
 
     except Exception as e:
@@ -2216,7 +2216,7 @@ def apple_login():
         logger.info("✅ Registered new user (Apple): %s", email)
 
     # 5) Log the user in
-    login_user(user)
+    login_user(user, remember=True, duration=timedelta(days=90))
     return jsonify({"success": True, "trial_assigned": is_new_user}), 200
 
 
@@ -4550,8 +4550,8 @@ def google_play_webhook():
 @app.get("/api/interpreters")
 # @login_required
 def get_interpreters():
-    user_id = current_user.id
-    is_pro = _user_is_pro(user_id)
+    # Public route: a signed-out caller (e.g. expired session) is treated as free
+    is_pro = current_user.is_authenticated and _user_is_pro(current_user.id)
 
     q = Interpreter.query.filter(Interpreter.is_enabled.is_(True))
 
