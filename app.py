@@ -3792,14 +3792,14 @@ def generate_dream_image():
         #     f.write(img_response.content)
         # logger.info(f"Image saved to {image_path}")
 
-        # gpt-image-1.5 model
-        logger.info("Sending gpt-image-1.5 image generation request...")
+        # gpt-image-2.6-flare model (gpt-image-1.5 retired 2026-12-01)
+        logger.info("Sending gpt-image-2.6-flare image generation request...")
         image_response = client.images.generate(
-            model="gpt-image-1.5",
+            model="gpt-image-2.6-flare",
             prompt=image_prompt,
             n=1,
             size="1024x1024",
-            quality="high" if q != "low" else "medium",
+            quality="medium",
             moderation="low",
         )
         b64 = image_response.data[0].b64_json

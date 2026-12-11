@@ -76,6 +76,7 @@ def generate_image_bytes(
     image_prompt: str,
     model: str,
     size: str,
+    image_quality: str = "medium",
     retries: int = 3,
 ) -> bytes:
     last_err = None
@@ -86,6 +87,7 @@ def generate_image_bytes(
                 prompt=image_prompt,
                 n=1,
                 size=size,
+                quality=image_quality,
             )
             # GPT image models always return base64-encoded images. :contentReference[oaicite:1]{index=1}
             b64 = resp.data[0].b64_json
@@ -122,6 +124,7 @@ def run_one_style(index: int, style: str, args) -> dict:
         image_prompt=image_prompt,
         model=args.image_model,
         size=args.size,
+        image_quality=args.image_quality,
     )
 
     png_path = Path(args.outdir) / f"{base_name}.png"
@@ -138,6 +141,7 @@ def run_one_style(index: int, style: str, args) -> dict:
         "quality": args.quality,
         "prompt_model": args.prompt_model,
         "image_model": args.image_model,
+        "image_quality": args.image_quality,
         "size": args.size,
         "prompt_file": str(txt_path),
         "image_file": str(png_path),
@@ -153,7 +157,8 @@ def main() -> int:
     ap.add_argument("--prefix", default="sample")
     ap.add_argument("--size", default="1024x1024")
     ap.add_argument("--prompt-model", default=os.getenv("DREAMR_CHAT_MODEL", "gpt-4o"), help="Text model used to generate the image prompt.")
-    ap.add_argument("--image-model", default="gpt-image-1.5", help="Image model.")
+    ap.add_argument("--image-model", default="gpt-image-2.6-flare", help="Image model (gpt-image-2.6-flare or gpt-image-2.6-sunburst).")
+    ap.add_argument("--image-quality", choices=["low", "medium", "high"], default="medium", help="Quality passed to the image API.")
     ap.add_argument("--user-intro", default=None, help='Optional dreamer context, e.g. "I\'m a 34-year-old woman, based in Los Angeles (America/Los_Angeles)."')
     ap.add_argument("--style", default=None, help="Run only this one style instead of all styles in IMG_STYLE. Matches by exact text or by its slugified form (e.g. 'dark-fairytale').")
     ap.add_argument("--list-styles", action="store_true", help="Print all available styles (with their slugs) and exit, without generating anything.")
