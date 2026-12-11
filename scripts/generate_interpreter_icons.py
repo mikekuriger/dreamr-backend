@@ -13,7 +13,7 @@ from app import Interpreter
 OUT_DIR  = ROOT / "static" / "images" / "interpreters_hq"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
-MODEL = "gpt-image-1"
+MODEL = "gpt-image-2.6-flare"
 SIZE  = "1024x1024"
 TILE_SIZE = (256, 256)
 

@@ -1,0 +1,39 @@
+check_models.py — daily model retirement / new model check
+===========================================================
+
+What it does: see the docstring at the top of check_models.py.
+Results show on /admin/models. Alerts go to ADMIN_EMAILS.
+
+First-time setup on the server
+------------------------------
+  cd ~/dreamr
+  flask db upgrade                       # creates ai_call_log, ai_alert_state, ai_model_watch
+  scripts/check_models.py --dry-run      # prints what it would do; writes and sends nothing
+  scripts/check_models.py                # first real run records the existing model list, no "new models" mail
+
+Cron (after the existing 07:00 OpenAI health check)
+---------------------------------------------------
+  10 7 * * *  /home/mk7193/dreamr/scripts/check_models.py >> /var/log/dreamr/check_models.log 2>&1
+
+Changing a model
+----------------
+  config.py:  CHAT_MODEL / IMAGE_MODEL / ICON_IMAGE_MODEL
+  or env:     DREAMR_CHAT_MODEL / DREAMR_IMAGE_MODEL / DREAMR_ICON_IMAGE_MODEL
+  then restart gunicorn. The page and the alerts follow whatever is configured.
+
+What the alerts mean
+--------------------
+  "<model> is failing"            3 operations in a row failed (or the model is gone / credit ran out).
+                                  One mail, then up to 3 daily reminders, then one "Recovered" mail.
+  "Model <model> is no longer available"   it has dropped out of OpenAI's model list.
+  "<model> is listed for deprecation"      it appeared on OpenAI's deprecations page.
+  "<model> retires in N days"     countdown at 60/30/14/7/3/1 days.
+  "N new OpenAI models available" digest of models not seen before.
+  "The model retirement watch is broken"   the deprecations page could not be read or changed shape.
+                                  Retirements are NOT being watched until this is fixed
+                                  (parse_deprecations in ai_monitor.py; fixture in tests/fixtures/).
+
+Tests (local, no database or network needed)
+--------------------------------------------
+  pip install pytest sqlalchemy "openai~=1.0" httpx jinja2
+  pytest tests/test_ai_monitor.py -q

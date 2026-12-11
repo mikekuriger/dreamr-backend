@@ -17,9 +17,14 @@ from typing import Dict, List
 
 from openai import OpenAI
 
+import ai_monitor
+
 logger = logging.getLogger("dreamr")
 
 _client = OpenAI()
+
+# Listed on /admin/models and watched for retirement (see ai_monitor.py).
+MODEL = "omni-moderation-latest"
 
 
 def _read_bool_env(name: str, default: bool) -> bool:
@@ -106,12 +111,13 @@ def check(text: str, *, label: str = "input") -> ModerationResult:
         return ModerationResult(False)
 
     try:
-        resp = _client.moderations.create(
-            model="omni-moderation-latest",
-            # API has its own limits; truncate defensively so a huge
-            # paste can't blow up the request.
-            input=text[:8000],
-        )
+        with ai_monitor.default_track("moderation", MODEL):
+            resp = _client.moderations.create(
+                model=MODEL,
+                # API has its own limits; truncate defensively so a huge
+                # paste can't blow up the request.
+                input=text[:8000],
+            )
         result = resp.results[0]
 
         cats = (

@@ -5,7 +5,7 @@ from dateutil.relativedelta import relativedelta
 from decimal import Decimal
 from enum import Enum
 from flask_cors import CORS
-from flask import abort, Blueprint, current_app, Flask, jsonify, redirect, render_template, render_template_string, request, session, url_for
+from flask import abort, Blueprint, current_app, Flask, has_app_context, jsonify, redirect, render_template, render_template_string, request, session, url_for
 from flask_login import LoginManager, login_user, login_required, logout_user, current_user, UserMixin
 from flask_mail import Message, Mail
 from flask_migrate import Migrate
@@ -21,6 +21,7 @@ from openai import OpenAI
 from PIL import Image
 from PIL import ImageFilter
 from prompts import CATEGORY_PROMPTS, TONE_TO_STYLE, apply_persona
+import ai_monitor
 import apple_notifications
 from appstoreserverlibrary.signed_data_verifier import VerificationException as AppleVerificationException
 import moderation
@@ -51,6 +52,7 @@ import requests
 import jwt
 import shutil
 import string
+import threading
 import time
 import traceback
 import uuid
@@ -108,6 +110,24 @@ def chat_model_kwargs():
         kw["reasoning_effort"] = CHAT_REASONING_EFFORT
     return kw
 
+
+# Image models. Set IMAGE_MODEL / ICON_IMAGE_MODEL in config.py, or override
+# with DREAMR_IMAGE_MODEL / DREAMR_ICON_IMAGE_MODEL (env wins over config.py).
+# gpt-image-1.5 was retired 2026-12-01 and gpt-image-1 on 2026-10-23.
+IMAGE_MODEL = app.config.get("IMAGE_MODEL") or "gpt-image-2.6-flare"            # dream images
+ICON_IMAGE_MODEL = app.config.get("ICON_IMAGE_MODEL") or "gpt-image-2.6-flare"  # interpreter icons
+
+
+def ai_models_in_use():
+    """Every OpenAI model the app calls, by use. This is what /admin/models
+    shows and what scripts/check_models.py watches for retirement."""
+    return {
+        "chat": CHAT_MODEL,
+        "dream_image": IMAGE_MODEL,
+        "icon": ICON_IMAGE_MODEL,
+        "moderation": moderation.MODEL,
+    }
+
 CORS(app, supports_credentials=True,origins=["https://dreamr.zentha.me", "https://dreamr-us-west-01.zentha.me", "http://localhost:5173"])
 
 db = SQLAlchemy(app)
@@ -115,6 +135,45 @@ login_manager = LoginManager(app)
 login_manager.init_app(app)
 migrate = Migrate(app, db)
 mail = Mail(app)
+
+
+# --- AI model monitoring (ai_monitor.py) -----------------------------------
+# Tables are declared on db.metadata so Alembic knows about them.
+ai_tables = ai_monitor.define_tables(db.metadata)
+
+
+def _ai_engine():
+    if has_app_context():
+        return db.engine
+    with app.app_context():
+        return db.engine
+
+
+def send_admin_alert_now(subject, body):
+    """Send an alert to the admins and wait for it. Never raises; returns
+    False if it did not go out, so the daily job can retry next run."""
+    try:
+        with app.app_context():
+            admins = _get_admin_emails()
+            if not admins:
+                logger.error("[ai_monitor] no admins configured; alert not sent: %s", subject)
+                return False
+            mail.send(Message(subject=f"[Dreamr] {subject}", recipients=list(admins), body=body))
+            return True
+    except Exception:
+        logger.exception("[ai_monitor] failed to send alert: %s", subject)
+        return False
+
+
+def _send_admin_alert(subject, body):
+    """Same, from a background thread, so an alert never delays or breaks the
+    request that triggered it. (Cron scripts use send_admin_alert_now: a
+    daemon thread would die when the script exits.)"""
+    threading.Thread(target=send_admin_alert_now, args=(subject, body), daemon=True).start()
+
+
+ai_monitor_instance = ai_monitor.Monitor(_ai_engine, ai_tables, _send_admin_alert, log=logger)
+ai_monitor.set_default(ai_monitor_instance)
 
 # for hashing email addresses after user deletes their account
 # hashed email + any unused credits will be saved but all other data deleted
@@ -2733,19 +2792,22 @@ def delete_account():
         
 
 def call_openai_with_retry(prompt, retries=3, delay=2):
-    for attempt in range(retries):
-        try:
-            response = openai.chat.completions.create(
-                **chat_model_kwargs(),
-                messages=[{"role": "user", "content": prompt}]
-            )
-            return response
-        except Exception as e:
-            logger.warning(f"[GPT Retry] Attempt {attempt+1} failed: {e}")
-            if attempt < retries - 1:
-                time.sleep(delay)
-            else:
-                raise
+    # One monitoring row for the whole operation, retries included.
+    with ai_monitor_instance.track("chat", CHAT_MODEL) as op:
+        for attempt in range(retries):
+            op.attempts = attempt + 1
+            try:
+                response = openai.chat.completions.create(
+                    **chat_model_kwargs(),
+                    messages=[{"role": "user", "content": prompt}]
+                )
+                return response
+            except Exception as e:
+                logger.warning(f"[GPT Retry] Attempt {attempt+1} failed: {e}")
+                if attempt < retries - 1:
+                    time.sleep(delay)
+                else:
+                    raise
 
               
 def convert_dream_to_image_prompt(message, tone=None, quality="high", image_style_slug=None, user_intro=None):
@@ -2774,10 +2836,11 @@ def convert_dream_to_image_prompt(message, tone=None, quality="high", image_styl
     if user_intro:
         full_prompt += f"\n\nDreamer: {user_intro}"
     full_prompt += f"\n\nDream: {message}"
-    response = client.chat.completions.create(
-        **chat_model_kwargs(),
-        messages=[{"role": "user", "content": full_prompt}]
-    )
+    with ai_monitor_instance.track("chat", CHAT_MODEL):
+        response = client.chat.completions.create(
+            **chat_model_kwargs(),
+            messages=[{"role": "user", "content": full_prompt}]
+        )
     return response.choices[0].message.content.strip()
 
 
@@ -3792,16 +3855,17 @@ def generate_dream_image():
         #     f.write(img_response.content)
         # logger.info(f"Image saved to {image_path}")
 
-        # gpt-image-2.6-flare model (gpt-image-1.5 retired 2026-12-01)
-        logger.info("Sending gpt-image-2.6-flare image generation request...")
-        image_response = client.images.generate(
-            model="gpt-image-2.6-flare",
-            prompt=image_prompt,
-            n=1,
-            size="1024x1024",
-            quality="medium",
-            moderation="low",
-        )
+        # Model comes from IMAGE_MODEL (see top of file).
+        logger.info(f"Sending {IMAGE_MODEL} image generation request...")
+        with ai_monitor_instance.track("dream_image", IMAGE_MODEL):
+            image_response = client.images.generate(
+                model=IMAGE_MODEL,
+                prompt=image_prompt,
+                n=1,
+                size="1024x1024",
+                quality="medium",
+                moderation="low",
+            )
         b64 = image_response.data[0].b64_json
         img_bytes = base64.b64decode(b64)
         logger.info(f"Image data received")
@@ -4618,13 +4682,14 @@ def generate_interpreter_icon(interp_id):
     try:
         logger.info(f"Generating interpreter icon for {interp_id} (icon_key={icon_key})...")
 
-        # Prefer gpt-image-1 for pixel-art consistency and direct bytes
-        image_response = client.images.generate(
-            model="gpt-image-1",
-            prompt=icon_prompt,
-            n=1,
-            size="1024x1024"  # generate large, then downscale to tiles
-        )
+        # Model comes from ICON_IMAGE_MODEL (see top of file); returns bytes directly.
+        with ai_monitor_instance.track("icon", ICON_IMAGE_MODEL):
+            image_response = client.images.generate(
+                model=ICON_IMAGE_MODEL,
+                prompt=icon_prompt,
+                n=1,
+                size="1024x1024"  # generate large, then downscale to tiles
+            )
 
         b64 = image_response.data[0].b64_json
         img_bytes = base64.b64decode(b64)
@@ -4752,6 +4817,7 @@ ADMIN_SHELL = """<!doctype html><meta charset="utf-8">
       <a href="/admin/moderation">Moderation</a>
       <a href="/admin/interpreters">Interpreters</a>
       <a href="/admin/insights">Insights</a>
+      <a href="/admin/models">Models</a>
       <a href="/admin/logout" onclick="event.preventDefault();document.getElementById('al').submit()" style="margin-left:auto">Logout</a>
     </div>
   </nav>
@@ -5491,6 +5557,39 @@ def _normalize_tone(raw: str | None) -> str:
         if any(kw in low for kw in keywords):
             return canonical
     return "Other (legacy tone)"
+
+
+@app.get("/admin/models")
+@admin_required
+def admin_models():
+    """AI models in use, their retirement dates, call health and new models.
+    Data and template live in ai_monitor.py; scripts/check_models.py feeds it."""
+    data = ai_monitor_instance.page_data(ai_models_in_use())
+    return _render_admin(
+        ai_monitor.ADMIN_PAGE_TEMPLATE, "Models & Health",
+        msg=request.args.get("msg"), deprecations_url=ai_monitor.DEPRECATIONS_URL, **data)
+
+
+@app.post("/admin/models/retirement")
+@admin_required
+def admin_models_set_retirement():
+    model_id = (request.form.get("model_id") or "").strip()[:128]
+    raw = (request.form.get("retires_on") or "").strip()
+    if not model_id:
+        return redirect(url_for("admin_models", msg="Missing model."))
+    try:
+        retires_on = datetime.strptime(raw, "%Y-%m-%d").date() if raw else None
+    except ValueError:
+        return redirect(url_for("admin_models", msg=f"'{raw}' is not a date (use YYYY-MM-DD)."))
+    ai_monitor_instance.set_retirement(model_id, retires_on, request.form.get("notes") or "")
+    return redirect(url_for("admin_models", msg=f"Saved {model_id}."))
+
+
+@app.post("/admin/models/ack-new")
+@admin_required
+def admin_models_ack_new():
+    ai_monitor_instance.acknowledge_new_models()
+    return redirect(url_for("admin_models"))
 
 
 @app.get("/admin/insights")
@@ -6444,14 +6543,15 @@ def generate_deep_insights_for_user(user_id, *, force=False):
     )
 
     try:
-        response = openai.chat.completions.create(
-            **chat_model_kwargs(),
-            response_format={"type": "json_object"},
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-        )
+        with ai_monitor_instance.track("chat", CHAT_MODEL):
+            response = openai.chat.completions.create(
+                **chat_model_kwargs(),
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_prompt},
+                ],
+            )
     except Exception as e:
         logger.error(f"[insights] OpenAI call failed for user {user_id}: {e}")
         return "error", f"openai_call_failed: {e}"
