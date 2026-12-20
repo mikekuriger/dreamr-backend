@@ -21,6 +21,7 @@ from openai import OpenAI
 from PIL import Image
 from PIL import ImageFilter
 from prompts import CATEGORY_PROMPTS, TONE_TO_STYLE, apply_persona
+import ai_costs
 import ai_monitor
 import apple_notifications
 from appstoreserverlibrary.signed_data_verifier import VerificationException as AppleVerificationException
@@ -140,6 +141,7 @@ mail = Mail(app)
 # --- AI model monitoring (ai_monitor.py) -----------------------------------
 # Tables are declared on db.metadata so Alembic knows about them.
 ai_tables = ai_monitor.define_tables(db.metadata)
+ai_usage_table = ai_costs.define_table(db.metadata)
 
 
 def _ai_engine():
@@ -174,6 +176,7 @@ def _send_admin_alert(subject, body):
 
 ai_monitor_instance = ai_monitor.Monitor(_ai_engine, ai_tables, _send_admin_alert, log=logger)
 ai_monitor.set_default(ai_monitor_instance)
+ai_cost_ledger = ai_costs.Ledger(_ai_engine, ai_usage_table, log=logger)  # /admin/costs
 
 # for hashing email addresses after user deletes their account
 # hashed email + any unused credits will be saved but all other data deleted
@@ -2791,7 +2794,8 @@ def delete_account():
     return jsonify({"success": True}), 200
         
 
-def call_openai_with_retry(prompt, retries=3, delay=2):
+def call_openai_with_retry(prompt, retries=3, delay=2, *, purpose="interpretation",
+                           user_id=None, dream_id=None):
     # One monitoring row for the whole operation, retries included.
     with ai_monitor_instance.track("chat", CHAT_MODEL) as op:
         for attempt in range(retries):
@@ -2801,6 +2805,8 @@ def call_openai_with_retry(prompt, retries=3, delay=2):
                     **chat_model_kwargs(),
                     messages=[{"role": "user", "content": prompt}]
                 )
+                ai_cost_ledger.record(purpose, CHAT_MODEL, response, effort=CHAT_REASONING_EFFORT,
+                                      user_id=user_id, dream_id=dream_id)
                 return response
             except Exception as e:
                 logger.warning(f"[GPT Retry] Attempt {attempt+1} failed: {e}")
@@ -2810,7 +2816,8 @@ def call_openai_with_retry(prompt, retries=3, delay=2):
                     raise
 
               
-def convert_dream_to_image_prompt(message, tone=None, quality="high", image_style_slug=None, user_intro=None):
+def convert_dream_to_image_prompt(message, tone=None, quality="high", image_style_slug=None, user_intro=None,
+                                  *, user_id=None, dream_id=None):
     if quality == "low":
         base_prompt = CATEGORY_PROMPTS["image_free"]
     else:
@@ -2841,6 +2848,8 @@ def convert_dream_to_image_prompt(message, tone=None, quality="high", image_styl
             **chat_model_kwargs(),
             messages=[{"role": "user", "content": full_prompt}]
         )
+    ai_cost_ledger.record("image_prompt", CHAT_MODEL, response, effort=CHAT_REASONING_EFFORT,
+                          user_id=user_id, dream_id=dream_id)
     return response.choices[0].message.content.strip()
 
 
@@ -3324,7 +3333,7 @@ def chat():
         # logger.debug(f"Sending {q} prompt to OpenAI: {prompt}")
         # logger.debug(f"Dream Analysis Prompt: {prompt}")
 
-        response = call_openai_with_retry(prompt)
+        response = call_openai_with_retry(prompt, user_id=current_user.id, dream_id=dream.id)
         if not getattr(response, "choices", None) or not response.choices[0].message:
             logger.error("[ERROR] AI response was empty.")
             return jsonify({"error": "AI response was empty"}), 500
@@ -3574,7 +3583,8 @@ def discuss_dream(dream_id: int):
     full_prompt += "\n\n" 
 
     try:
-        response = call_openai_with_retry(full_prompt)
+        response = call_openai_with_retry(full_prompt, purpose="discussion",
+                                          user_id=current_user.id, dream_id=dream.id)
         if not getattr(response, "choices", None) or not response.choices[0].message:
             logger.error("[ERROR] AI response was empty.")
             return jsonify({"error": "AI response was empty"}), 500
@@ -3821,7 +3831,8 @@ def generate_dream_image():
         logger.info(f"Converting dream to {q} quality image prompt...")
         logger.debug(f"Selected Style:  {image_style_slug}")
         logger.debug(f"[generate_dream_image] User intro: {user_intro!r}")
-        image_prompt = convert_dream_to_image_prompt(message, tone, q, image_style_slug=image_style_slug, user_intro=user_intro)
+        image_prompt = convert_dream_to_image_prompt(message, tone, q, image_style_slug=image_style_slug, user_intro=user_intro,
+                                                     user_id=current_user.id, dream_id=dream.id)
         logger.debug(f"[image prompt]: {image_prompt}")
 
         # logger.info("Sending image generation request...")
@@ -3866,6 +3877,8 @@ def generate_dream_image():
                 quality="medium",
                 moderation="low",
             )
+        ai_cost_ledger.record("image", IMAGE_MODEL, image_response,
+                              user_id=current_user.id, dream_id=dream.id)
         b64 = image_response.data[0].b64_json
         img_bytes = base64.b64decode(b64)
         logger.info(f"Image data received")
@@ -4690,6 +4703,7 @@ def generate_interpreter_icon(interp_id):
                 n=1,
                 size="1024x1024"  # generate large, then downscale to tiles
             )
+        ai_cost_ledger.record("icon", ICON_IMAGE_MODEL, image_response)
 
         b64 = image_response.data[0].b64_json
         img_bytes = base64.b64decode(b64)
@@ -4818,6 +4832,7 @@ ADMIN_SHELL = """<!doctype html><meta charset="utf-8">
       <a href="/admin/interpreters">Interpreters</a>
       <a href="/admin/insights">Insights</a>
       <a href="/admin/models">Models</a>
+      <a href="/admin/costs">Costs</a>
       <a href="/admin/logout" onclick="event.preventDefault();document.getElementById('al').submit()" style="margin-left:auto">Logout</a>
     </div>
   </nav>
@@ -5557,6 +5572,18 @@ def _normalize_tone(raw: str | None) -> str:
         if any(kw in low for kw in keywords):
             return canonical
     return "Other (legacy tone)"
+
+
+@app.get("/admin/costs")
+@admin_required
+def admin_costs():
+    """What the AI calls cost. Data and template live in ai_costs.py."""
+    days = request.args.get("days", type=int)
+    data = ai_cost_ledger.page_data(
+        days=days if days in (7, 30, 90) else 30,
+        is_pro=_user_is_pro,
+        admin_key=os.environ.get("OPENAI_ADMIN_KEY"))
+    return _render_admin(ai_costs.ADMIN_PAGE_TEMPLATE, "AI Costs", **data)
 
 
 @app.get("/admin/models")
@@ -6555,6 +6582,7 @@ def generate_deep_insights_for_user(user_id, *, force=False):
     except Exception as e:
         logger.error(f"[insights] OpenAI call failed for user {user_id}: {e}")
         return "error", f"openai_call_failed: {e}"
+    ai_cost_ledger.record("insights", CHAT_MODEL, response, effort=CHAT_REASONING_EFFORT, user_id=user_id)
 
     if not getattr(response, "choices", None) or not response.choices[0].message:
         return "error", "empty_response"

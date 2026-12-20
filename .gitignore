@@ -21,3 +21,7 @@ scripts/trial_credits.sh
 scripts/image_sample.log
 scripts/image_samples/
 backups/
+.claude/
+.gitlab-ci.yml.bak
+fix_dreams.txt
+image_sample.log

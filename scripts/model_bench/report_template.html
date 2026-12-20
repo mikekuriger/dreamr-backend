@@ -1,0 +1,80 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dreamr model comparison</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:20px auto;max-width:1200px;padding:0 16px;color:#151515;background:#f8f9fa}
+table{border-collapse:collapse;width:100%;background:#fff;font-size:14px}
+th,td{border:1px solid #dee2e6;padding:6px 10px;text-align:right}
+th{cursor:pointer;background:#f1f3f5}td:nth-child(-n+2),th:nth-child(-n+2){text-align:left}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px}
+.card{background:#fff;border:1px solid #dee2e6;border-radius:6px;padding:12px}
+.text{white-space:pre-wrap;max-height:420px;overflow:auto;font-size:14px;line-height:1.45}
+.meta{color:#666;font-size:13px;margin-bottom:8px}
+button,select{padding:6px 10px;margin-right:8px}img{width:100%;border-radius:4px}
+.on{background:#0a58ca;color:#fff}
+</style>
+<h1>Dreamr model comparison</h1>
+<h2>Cost by model and effort (average across dreams)</h2>
+<table id="t"></table>
+<h2>Read and rate</h2>
+<p><select id="d"></select><label><input type="checkbox" id="blind" checked> Blind (hide model and cost, including the table)</label></p>
+<details><summary>Show the dream</summary><p class="text" id="dt"></p></details>
+<div class="cards" id="c"></div>
+<h2 id="ih">Images</h2><div class="cards" id="i"></div>
+<script>
+const DATA = /*DATA*/null;
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+let ratings = JSON.parse(localStorage.getItem('dreamrRatings') || '{}');
+const key = r => [r.dream, r.model, r.effort].join('|');
+const text = DATA.rows.filter(r => r.kind !== 'image' && r.ok);
+const money = v => '$' + v.toFixed(4);
+const avg = a => a.reduce((x, y) => x + y, 0) / a.length;
+let sortCol = 3, dir = 1;
+
+function table() {
+  $('t').hidden = $('blind').checked;
+  const g = {};
+  text.forEach(r => (g[r.model + '|' + r.effort] ||= []).push(r));
+  const rows = Object.values(g).map(a => {
+    const rated = a.map(r => ratings[key(r)]).filter(Boolean);
+    return [a[0].model, a[0].effort, a.length, avg(a.map(r => r.cost)), avg(a.map(r => r.cost)) * 1000,
+      Math.round(avg(a.map(r => r.reasoning_tokens))), Math.round(avg(a.map(r => r.usage.completion_tokens))),
+      avg(a.map(r => r.seconds)), a.filter(r => r.format_ok && r.finish === 'stop').length,
+      rated.length ? avg(rated) : null];
+  }).sort((x, y) => (x[sortCol] > y[sortCol] ? 1 : -1) * dir);
+  const head = ['Model','Effort','Dreams','Cost / dream','Cost / 1,000','Reasoning tokens','Output tokens','Seconds','Format OK','Your rating'];
+  const t = $('t'); t.replaceChildren();
+  const h = t.insertRow();
+  head.forEach((n, i) => { const th = el('th', n); th.onclick = () => { dir = sortCol === i ? -dir : 1; sortCol = i; table(); }; h.append(th); });
+  rows.forEach(r => { const tr = t.insertRow(); r.forEach((v, i) => tr.insertCell().textContent =
+    v == null ? '-' : i === 3 ? money(v) : i === 4 ? '$' + v.toFixed(2) : i === 7 || i === 9 ? v.toFixed(1) : v); });
+}
+
+function cards() {
+  const dream = DATA.dreams.find(d => d.id === $('d').value), blind = $('blind').checked;
+  $('dt').textContent = dream.text;
+  // stable pseudo-random order, so position does not give the model away
+  const hash = s => [...s].reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7);
+  const list = text.filter(r => r.dream === dream.id).sort((a, b) => hash(key(a)) - hash(key(b)));
+  $('c').replaceChildren(...list.map((r, n) => {
+    const c = el('div', null, 'card');
+    c.append(el('b', blind ? 'Response ' + (n + 1) : r.model + ' / ' + r.effort));
+    c.append(el('div', blind ? '' : `${money(r.cost)} · ${r.seconds}s · ${r.reasoning_tokens} reasoning tokens`, 'meta'));
+    c.append(el('div', r.output, 'text'));
+    const p = el('p', 'Rate: ');
+    [1,2,3,4,5].forEach(v => { const b = el('button', v, ratings[key(r)] === v ? 'on' : ''); b.onclick = () => {
+      ratings[key(r)] = v; localStorage.setItem('dreamrRatings', JSON.stringify(ratings)); table();
+      p.querySelectorAll('button').forEach(x => x.className = x === b ? 'on' : ''); }; p.append(b); });
+    c.append(p);
+    return c;
+  }));
+  const imgs = DATA.rows.filter(r => r.kind === 'image' && r.dream === dream.id);
+  $('ih').hidden = !imgs.length;
+  $('i').replaceChildren(...imgs.map(r => { const c = el('div', null, 'card'), im = el('img'); im.src = r.file;
+    c.append(el('b', r.effort + ' · ' + money(r.cost) + ' · ' + r.seconds + 's'), im); return c; }));
+}
+DATA.dreams.forEach(d => $('d').add(new Option(d.title, d.id)));
+$('d').onchange = () => cards();
+$('blind').onchange = () => { table(); cards(); };
+table(); cards();
+</script>
