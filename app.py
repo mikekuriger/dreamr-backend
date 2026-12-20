@@ -23,6 +23,7 @@ from PIL import ImageFilter
 from prompts import CATEGORY_PROMPTS, TONE_TO_STYLE, apply_persona
 import ai_costs
 import ai_monitor
+import alerts
 import apple_notifications
 from appstoreserverlibrary.signed_data_verifier import VerificationException as AppleVerificationException
 import moderation
@@ -174,7 +175,7 @@ def _send_admin_alert(subject, body):
     threading.Thread(target=send_admin_alert_now, args=(subject, body), daemon=True).start()
 
 
-ai_monitor_instance = ai_monitor.Monitor(_ai_engine, ai_tables, _send_admin_alert, log=logger)
+ai_monitor_instance = ai_monitor.Monitor(_ai_engine, ai_tables, alerts.with_push(_send_admin_alert), log=logger)
 ai_monitor.set_default(ai_monitor_instance)
 ai_cost_ledger = ai_costs.Ledger(_ai_engine, ai_usage_table, log=logger)  # /admin/costs
 
@@ -1793,6 +1794,14 @@ def admin_required(fn):
 @app.route("/health")
 def health():
     return {"status": "ok"}, 200
+
+# for the outside checker; under /api/ because nginx only forwards that prefix
+@app.route("/api/health/deep")
+def health_deep():
+    def ping_db():
+        with db.engine.connect() as c:
+            c.execute(db.text("SELECT 1"))
+    return alerts.deep_health(ping_db)
 
 # for fetching all file names (not images) to display on landing page
 @app.route("/api/images", methods=["GET"])

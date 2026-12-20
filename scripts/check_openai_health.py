@@ -1,7 +1,7 @@
 #!/opt/dreamr-venv/bin/python
 
-"""Daily health check: confirms the OpenAI API is actually reachable and
-billable, and emails the admin(s) if not.
+"""Hourly health check: confirms the OpenAI API is actually reachable and
+billable, and alerts the admin(s) if not.
 
 This exists because of a real incident: OpenAI auto-reload silently got
 turned off, the account's prepaid credit balance ran to zero, and every
@@ -11,12 +11,15 @@ API call (NOT client.models.list(), which is metadata-only and can
 succeed even at zero balance) so it actually exercises the same
 billing/quota path production traffic does, and alerts before users do.
 
+Alerts go through ai_monitor, so an outage sends one alert when it starts,
+a reminder a day (three at most) and one when it recovers.
+
+Exit status: 0 if the check ran and OpenAI answered, 1 otherwise.
+
 Run via cron, e.g.:
-  # Daily at 07:00 — check OpenAI API health, email admins on failure
-  0 7 * * *  /home/mk7193/dreamr/scripts/check_openai_health.py >> /var/log/dreamr/openai_health.log 2>&1
+  17 * * * *  mk7193  /home/mk7193/dreamr/scripts/cronjob.sh openai /home/mk7193/dreamr/scripts/check_openai_health.py
 """
 
-import os
 import sys
 from pathlib import Path
 
@@ -28,56 +31,54 @@ sys.path.insert(0, str(REPO_ROOT))
 import logging
 from datetime import datetime, timezone
 
-from flask_mail import Message
 from openai import OpenAI
 
-from app import app, mail, _get_admin_emails, chat_model_kwargs
+import alerts
+from app import app, ai_monitor_instance, chat_model_kwargs, send_admin_alert_now
 
 LOG = logging.getLogger("check_openai_health")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-
-def send_alert(body: str) -> None:
-    with app.app_context():
-        admins = _get_admin_emails()
-        if not admins:
-            LOG.error("No ADMIN_EMAILS configured — cannot send alert. Body was:\n%s", body)
-            return
-        msg = Message(
-            subject="[Dreamr] OpenAI API health check FAILED",
-            recipients=list(admins),
-            body=body,
-        )
-        mail.send(msg)
-    LOG.info("Alert email sent to %s", admins)
+PROBLEM = "openai_health"
+FAILED = "OpenAI API health check FAILED"
 
 
 def main() -> int:
-    client = OpenAI()
+    # the app mails from a daemon thread, which would die with this script
+    ai_monitor_instance.send_email = alerts.with_push(send_admin_alert_now)
+    error = None
     try:
         # Same model/effort the app uses, so this catches a bad CHAT_MODEL too.
-        client.chat.completions.create(
+        OpenAI(timeout=60).chat.completions.create(
             **chat_model_kwargs(),
             messages=[{"role": "user", "content": "ping"}],
             max_completion_tokens=16,
         )
         LOG.info("OpenAI API check OK.")
-        return 0
     except Exception as e:
+        error = e
         LOG.error("OpenAI API check FAILED: %s", e)
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-        try:
-            send_alert(
-                f"The daily OpenAI API health check failed at {now}.\n\n"
-                f"Error:\n{e}\n\n"
-                "This is the same kind of failure that breaks dream-image "
-                "generation for users (e.g. auto-reload off / credit balance "
-                "exhausted, invalid/rotated key, or an OpenAI-side outage). "
-                "Check https://platform.openai.com/settings/organization/billing/"
-            )
-        except Exception:
-            LOG.exception("Also failed to send the alert email.")
+
+    try:
+        with app.app_context():
+            if error is None:
+                ai_monitor_instance.resolve_problem(PROBLEM, "Recovered: OpenAI API check is passing again")
+            else:
+                now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                ai_monitor_instance.touch_problem(
+                    PROBLEM, FAILED,
+                    f"The OpenAI API health check failed at {now}.\n\nError:\n{error}\n\n"
+                    "This is the same kind of failure that breaks dream-image generation for "
+                    "users (auto-reload off or no credit, invalid or rotated key, or an "
+                    "OpenAI outage). Check "
+                    "https://platform.openai.com/settings/organization/billing/")
+    except Exception:
+        # The alert state lives in the database; if that is down, say so directly.
+        LOG.exception("Could not record the check result.")
+        if error is not None:
+            alerts.push(f"Dreamr: {FAILED}", "The database is unreachable too.")
         return 1
+    return 0 if error is None else 1
 
 
 if __name__ == "__main__":

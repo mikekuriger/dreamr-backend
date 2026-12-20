@@ -41,6 +41,7 @@ import requests
 from openai import OpenAI
 
 import ai_monitor
+import alerts
 from app import app, ai_monitor_instance, ai_models_in_use, send_admin_alert_now
 
 LOG = logging.getLogger("check_models")
@@ -66,7 +67,7 @@ def main() -> int:
 
     # The app sends alerts from a daemon thread, which would be killed when
     # this script exits. Send synchronously here.
-    ai_monitor_instance.send_email = send_admin_alert_now
+    ai_monitor_instance.send_email = alerts.with_push(send_admin_alert_now)
 
     with app.app_context():
         in_use = ai_models_in_use()
