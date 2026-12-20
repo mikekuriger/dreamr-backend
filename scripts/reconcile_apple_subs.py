@@ -195,6 +195,15 @@ def map_apple_to_local(
     }
 
 
+def _is_service_failure(status) -> bool:
+    """verifyReceipt statuses that mean our setup or Apple is broken, not one receipt."""
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        return True
+    return code in (21003, 21004, 21005, 21009) or 21100 <= code <= 21199
+
+
 def reconcile_apple_subscriptions(dry_run: bool = True, limit: Optional[int] = None) -> None:
     with app.app_context():
         q = UserSubscription.query.filter_by(payment_provider="apple")
@@ -217,6 +226,8 @@ def reconcile_apple_subscriptions(dry_run: bool = True, limit: Optional[int] = N
         total = 0
         updated = 0
         unsupported_storekit2 = 0
+        attempted = 0
+        failed = 0
 
         for sub in q:
             total += 1
@@ -270,6 +281,7 @@ def reconcile_apple_subscriptions(dry_run: bool = True, limit: Optional[int] = N
                 f"plan={sub.plan_id} product_id={product_id}"
             )
 
+            attempted += 1
             try:
                 resp = verify_receipt_with_fallback(receipt)
             except Exception as e:  # noqa: BLE001
@@ -278,9 +290,12 @@ def reconcile_apple_subscriptions(dry_run: bool = True, limit: Optional[int] = N
                     f"[reconcile_apple_subs] Apple API ERROR user={sub.user_id} "
                     f"sub={sub.id}: {e}"
                 )
+                failed += 1
                 continue
 
             status_code = resp.get("status")
+            if _is_service_failure(status_code):
+                failed += 1
             if status_code not in (0, "0"):
                 LOG.warning(
                     "Non-success verifyReceipt status for user=%s sub=%s: %s",
@@ -339,6 +354,9 @@ def reconcile_apple_subscriptions(dry_run: bool = True, limit: Optional[int] = N
             f"updated {updated}, {unsupported_storekit2} skipped as unsupported "
             f"StoreKit2 JSON (dry_run={dry_run})"
         )
+        # non-zero exit so cron monitoring notices a bad secret or an outage
+        if attempted and failed == attempted:
+            raise SystemExit(f"[reconcile_apple_subs] all {attempted} Apple API calls failed")
 
 
 def main() -> None:

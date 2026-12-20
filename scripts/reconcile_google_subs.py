@@ -100,6 +100,8 @@ def reconcile_google_subscriptions(dry_run=True, limit=None):
 
         total = 0
         updated = 0
+        attempted = 0
+        failed = 0
 
         for sub in q:
             total += 1
@@ -127,6 +129,7 @@ def reconcile_google_subscriptions(dry_run=True, limit=None):
                 f"plan={sub.plan_id} product_id={subscription_id}"
             )
 
+            attempted += 1
             try:
                 resp = (
                     client.purchases()
@@ -144,6 +147,9 @@ def reconcile_google_subscriptions(dry_run=True, limit=None):
                     f"[reconcile_google_subs] Google API ERROR user={sub.user_id} "
                     f"sub={sub.id}: {e}"
                 )
+                # 410 means this one purchase is long gone, not that the API is broken
+                if getattr(getattr(e, "resp", None), "status", None) != 410:
+                    failed += 1
                 continue
 
             new_fields = map_google_to_local(resp)
@@ -181,6 +187,9 @@ def reconcile_google_subscriptions(dry_run=True, limit=None):
             f"[reconcile_google_subs] Processed {total} Google subs, "
             f"updated {updated} (dry_run={dry_run})"
         )
+        # non-zero exit so cron monitoring notices bad credentials or an outage
+        if attempted and failed == attempted:
+            raise SystemExit(f"[reconcile_google_subs] all {attempted} Google API calls failed")
 
 
 def main():
