@@ -1,10 +1,11 @@
-"""Phone push (ntfy) and the deep health check.
+"""Phone push (Pushover or ntfy) and the deep health check.
 
 Standalone: never imports `app`.
 
 Settings come from the environment, else from /etc/dreamr/alerts.conf
 (KEY=VALUE lines, shared by the app and cron):
-  NTFY_TOPIC    secret topic name; no topic means no push
+  PUSHOVER_TOKEN, PUSHOVER_USER   used when both are set
+  NTFY_TOPIC    otherwise: secret topic name; with neither, no push
   NTFY_SERVER   default https://ntfy.sh
 """
 import logging
@@ -17,6 +18,8 @@ CONF_PATH = "/etc/dreamr/alerts.conf"
 DISK_LIMIT_PCT = 90
 DISK_PATHS = ("/", "/data")
 log = logging.getLogger("dreamr")
+PUSHOVER_USER=ujiwauph1zskamb9689auts2eto3cy
+PUSHOVER_TOKEN=akzoc1aodfgto8u9dzndum2pnaicvb
 
 
 def setting(name, default=None):
@@ -34,18 +37,24 @@ def setting(name, default=None):
 
 
 def push(title, body="", post=requests.post):
-    """Send one notification to the phone. True if ntfy accepted it. Never raises."""
-    topic = setting("NTFY_TOPIC")
-    if not topic:
-        return False
+    """Send one notification to the phone. True if it was accepted. Never raises."""
     try:
-        server = setting("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
-        r = post(f"{server}/{topic}", data=(body or title).encode("utf-8"), timeout=10,
-                 headers={"Title": title.encode("ascii", "replace").decode(), "Priority": "high"})
+        token, user = setting("PUSHOVER_TOKEN"), setting("PUSHOVER_USER")
+        if token and user:
+            r = post("https://api.pushover.net/1/messages.json", timeout=10,
+                     data={"token": token, "user": user, "title": title,
+                           "message": body or title, "priority": 1})
+        else:
+            topic = setting("NTFY_TOPIC")
+            if not topic:
+                return False
+            server = setting("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
+            r = post(f"{server}/{topic}", data=(body or title).encode("utf-8"), timeout=10,
+                     headers={"Title": title.encode("ascii", "replace").decode(), "Priority": "high"})
         r.raise_for_status()
         return True
     except Exception as e:
-        # the URL holds the secret topic, so log the error type only
+        # the request holds secrets, so log the error type only
         log.warning("[alerts] push failed: %s", type(e).__name__)
         return False
 

@@ -18,6 +18,8 @@ def conf(tmp_path, monkeypatch):
     f = tmp_path / "alerts.conf"
     monkeypatch.delenv("NTFY_TOPIC", raising=False)
     monkeypatch.delenv("NTFY_SERVER", raising=False)
+    monkeypatch.delenv("PUSHOVER_TOKEN", raising=False)
+    monkeypatch.delenv("PUSHOVER_USER", raising=False)
     monkeypatch.setenv("DREAMR_ALERTS_CONF", str(f))
     return f
 
@@ -37,6 +39,19 @@ def test_push_uses_the_topic_from_the_file(conf):
     assert alerts.push("Model down — chat", "body", post=post) is True
     assert seen["url"] == "https://ntfy.sh/abc123"
     assert seen["headers"]["Title"] == "Model down ? chat"
+
+
+def test_pushover_wins_when_both_keys_are_set(conf):
+    conf.write_text("NTFY_TOPIC=abc123\nPUSHOVER_TOKEN=tok\nPUSHOVER_USER=usr\n")
+    seen = {}
+
+    def post(url, **kw):
+        seen.update(url=url, **kw)
+        return SimpleNamespace(raise_for_status=lambda: None)
+
+    assert alerts.push("t", "b", post=post) is True
+    assert seen["url"] == "https://api.pushover.net/1/messages.json"
+    assert seen["data"] == {"token": "tok", "user": "usr", "title": "t", "message": "b", "priority": 1}
 
 
 def test_push_never_raises(conf):
