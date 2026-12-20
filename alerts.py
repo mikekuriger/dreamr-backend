@@ -18,8 +18,6 @@ CONF_PATH = "/etc/dreamr/alerts.conf"
 DISK_LIMIT_PCT = 90
 DISK_PATHS = ("/", "/data")
 log = logging.getLogger("dreamr")
-PUSHOVER_USER=ujiwauph1zskamb9689auts2eto3cy
-PUSHOVER_TOKEN=akzoc1aodfgto8u9dzndum2pnaicvb
 
 
 def setting(name, default=None):
